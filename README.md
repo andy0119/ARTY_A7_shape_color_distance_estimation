@@ -130,7 +130,7 @@ python tools/gen_tables.py
 - Vivado 命令列（在專案資料夾執行）：
   ```powershell
   mkdir build\xsim -Force; cd build\xsim
-  xvlog -i ..\..\rtl ..\..\sim\tb_pipeline.v ..\..\rtl\cam_capture.v ..\..\rtl\color_detect.v ..\..\rtl\color_tracker.v ..\..\rtl\shape_classify.v ..\..\rtl\distance_multi.v
+  xvlog -i ..\..\rtl ..\..\sim\tb_pipeline.v ..\..\rtl\cam_capture.v ..\..\rtl\color_detect.v ..\..\rtl\blob_tracker.v ..\..\rtl\shape_classify.v ..\..\rtl\distance_multi.v
   xelab tb_pipeline -s tb_snap
   xsim tb_snap -R
   ```
