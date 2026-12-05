@@ -247,6 +247,7 @@ module top #(
     reg  [NOBJ*11-1:0] o_w, o_h, o_cx, o_cy;
     wire [NOBJ*11-1:0] o_meas;
     wire [NOBJ*8-1:0]  o_shape;
+    wire [NOBJ*28-1:0] o_dbg;
     genvar c;
     generate
         for (c = 0; c < NOBJ; c = c + 1) begin : g_obj
@@ -261,11 +262,13 @@ module top #(
                 o_cy[c*11 +: 11] <= o_valid[c] ? sy[11:1] : 11'd0;
             end
             wire [10:0] sz;
+            wire [27:0] dbg;
+            assign o_dbg[c*28 +: 28] = dbg;
             assign o_meas[c*11 +: 11] = sw[2] ? o_h[c*11 +: 11] : sz;   // SW2: 改用外框高度
             shape_classify u_shape (
                 .clk(clk), .valid(o_valid[c]), .w(o_w[c*11 +: 11]), .h(o_h[c*11 +: 11]),
                 .cnt(o_hull[c*20 +: 20]), .diag(o_diag[c*13 +: 13]), .oct(o_oct[c*20 +: 20]), .asym(o_asym[c*12 +: 12]),
-                .shape(o_shape[c*8 +: 8]), .size(sz));
+                .shape(o_shape[c*8 +: 8]), .size(sz), .dbg(dbg));
         end
     endgenerate
 
@@ -341,11 +344,14 @@ module top #(
     generate
         for (c = 0; c < NOBJ; c = c + 1) begin : g_fld
             assign obj_fields[(c*7+0)*20 +: 20] = dist_valid[c] ? dist_mm[c*20 +: 20] : 20'd0;
-            assign obj_fields[(c*7+1)*20 +: 20] = {9'd0, o_w [c*11 +: 11]};
-            assign obj_fields[(c*7+2)*20 +: 20] = {9'd0, o_h [c*11 +: 11]};
-            assign obj_fields[(c*7+3)*20 +: 20] = {9'd0, o_cx[c*11 +: 11]};
-            assign obj_fields[(c*7+4)*20 +: 20] = {9'd0, o_cy[c*11 +: 11]};
-            assign obj_fields[(c*7+5)*20 +: 20] = o_valid[c] ? o_cnt[c*20 +: 20] : 20'd0;
+            // SW1 = 1 除錯模式: W=f% H=o% X=g% Y=a% (形狀特徵)，N=測距用的邊長 (像素)
+            wire [27:0] db = o_dbg[c*28 +: 28];
+            assign obj_fields[(c*7+1)*20 +: 20] = sw[1] ? {13'd0, db[6:0]}   : {9'd0, o_w [c*11 +: 11]};
+            assign obj_fields[(c*7+2)*20 +: 20] = sw[1] ? {13'd0, db[13:7]}  : {9'd0, o_h [c*11 +: 11]};
+            assign obj_fields[(c*7+3)*20 +: 20] = sw[1] ? {13'd0, db[20:14]} : {9'd0, o_cx[c*11 +: 11]};
+            assign obj_fields[(c*7+4)*20 +: 20] = sw[1] ? {13'd0, db[27:21]} : {9'd0, o_cy[c*11 +: 11]};
+            assign obj_fields[(c*7+5)*20 +: 20] = !o_valid[c] ? 20'd0 :
+                                                  sw[1] ? {9'd0, o_meas[c*11 +: 11]} : o_cnt[c*20 +: 20];
             assign obj_fields[(c*7+6)*20 +: 20] = {12'd0, o_shape[c*8 +: 8]};
         end
     endgenerate

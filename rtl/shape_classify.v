@@ -11,7 +11,7 @@
 //     圓形   f 0.785       o 0.95
 //     三角形 f 0.46~0.50   o 0.67~0.70   f+o <= 1.20
 //   判斷順序:
-//     a >= TH_ASYM                        -> 'T' 三角形 (a = 切角不對稱度 / (W+H)；
+//     a >= 0.30，或 a >= 0.15 且 f+o < 1.25 -> 'T' 三角形 (a = 切角不對稱度 / (W+H)；
 //                                            方、圓、長方形中心對稱，a = 0；三角形任何角度 a >= 0.33)
 //     g >= TH_DIAG 且 f >= TH_SQUARE      -> 'S' / 'R' (長寬比 > 1.4)  (正放的方塊)
 //     o >= TH_CIRC_O 且 f >= TH_CIRC_F    -> 'C' 圓形
@@ -31,7 +31,9 @@ module shape_classify #(
     parameter integer TH_CIRC_F = 70,
     parameter integer TH_ROT    = 122,
     parameter integer TH_TRI    = 35,
-    parameter integer TH_ASYM   = 15,     // asym / (W+H) >= 0.15 -> 三角形 (理論 >= 0.33，方/圓 = 0)
+    parameter integer TH_ASYM   = 15,     // a >= 0.15 且 f+o < TH_TRI_FO -> 三角形
+    parameter integer TH_ASYM_H = 30,     // a >= 0.30 -> 一定是三角形 (理論 >= 0.33，方/圓 = 0)
+    parameter integer TH_TRI_FO = 125,    // 三角形 f+o <= 1.20，斜放方形 >= 1.27
     parameter integer MIN_SIDE  = 12
 )(
     input  wire        clk,
@@ -43,7 +45,8 @@ module shape_classify #(
     input  wire [19:0] oct,            // 八角形面積
     input  wire [11:0] asym,           // 切角不對稱度
     output reg  [7:0]  shape,          // ASCII
-    output reg  [10:0] size            // 邊長 (像素)
+    output reg  [10:0] size,           // 邊長 (像素)
+    output reg  [27:0] dbg             // 除錯: {a, g, o, f} 百分比
 );
     // ---- 前置暫存器
     reg  [21:0] area;
@@ -116,7 +119,8 @@ module shape_classify #(
             if (st == 4'd11) begin
                 if (!v_l)                                  shp <= "-";
                 else if (tiny_l)                           shp <= "?";
-                else if (qa >= TH_ASYM && qf >= TH_TRI)    shp <= "T";
+                else if (qf >= TH_TRI && (qa >= TH_ASYM_H || (qa >= TH_ASYM && fo < TH_TRI_FO)))
+                                                           shp <= "T";   // 陰影/側面讓方塊略不對稱時仍判成方形
                 else if (qg >= TH_DIAG && qf >= TH_SQUARE) shp <= rect_l ? "R" : "S";
                 else if (qo >= TH_CIRC_O && qf >= TH_CIRC_F) shp <= "C";
                 else if (fo >= TH_ROT)                     shp <= rect_l ? "R" : "S";
@@ -134,6 +138,7 @@ module shape_classify #(
             end
             if (st == 4'd13) begin
                 shape <= shp;
+                dbg   <= {qa, qg, qo, qf};
                 size  <= szm[18:8] + {10'd0, szm[7]};   // 四捨五入
             end
         end
