@@ -49,10 +49,10 @@ FPGA 統計每個物體的輪廓面積 N（每一列最左到最右的寬度總�
 ## 處理流程
 
 ```
-OV5640 ──DVP──> cam_capture ──RGB565──> color_detect ─┬─ 紅 color_tracker ─┐
-   ^               (PCLK 域)              (四色判斷)    ├─ 綠 color_tracker ─┤ 外框 + 像素數
-   │                                                    ├─ 藍 color_tracker ─┤
-   │                                                    └─ 黃 color_tracker ─┘
+OV5640 ──DVP──> cam_capture ──RGB565──> color_detect ─┬─ 紅 blob_tracker  ─┐
+   ^               (PCLK 域)              (四色判斷)    ├─ 綠 blob_tracker  ─┤ 外框 + 像素數
+   │                                                    ├─ 藍 blob_tracker  ─┤
+   │                                                    └─ 黃 blob_tracker  ─┘
    │                                                              │ (跨到 100 MHz 域)
    │                                    shape_classify ◄──────────┤
    │                                    distance_multi ◄──────────┘
