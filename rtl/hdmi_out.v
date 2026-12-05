@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // hdmi_out : 640x480 @ 60 Hz DVI/HDMI 輸出 (像素時脈 25 MHz，序列 125 MHz DDR)
 //
-//   畫面 = 320x240 畫面緩衝放大 2 倍 + 四色外框 + 文字標籤 (例如「紅正方形  34.6cm」)
+//   畫面 = 320x240 畫面緩衝放大 2 倍 + 四色外框 + 文字標籤 (例如「紅 正方形 距離34.6cm」)
 //
 //   MUSE LAB PMOD-HDMI v1.1 的差動對是「上下兩排同一行」(JB1/JB7, JB2/JB8 ...)，
 //   與 Arty JB 的 FPGA 差動對 (JB1/JB2 ...) 不同，所以每條 TMDS 線用兩支單端腳
@@ -14,7 +14,7 @@
 //   (JB1-4 為正端)，top.v 以 ~SW0 接入，所以 SW0 放下即可
 // ---------------------------------------------------------------------------
 module hdmi_out #(
-    parameter integer OVW  = 171,
+    parameter integer OVW  = 195,
     parameter integer NOBJ = 12,          // 物體數 (o = 顏色*NS + 第幾個)
     parameter integer NS   = 3
 )(
@@ -131,12 +131,12 @@ module hdmi_out #(
             wire [10:0] dx = h - lx, dy = w - ly;
             always @(posedge clk_pix) begin
                 box1[g] <= v && ((inx && ey) || (iny && ex));
-                lbl1[g] <= v && (h >= lx) && (dx < 11'd208) && (w >= ly) && (dy < 11'd16);
+                lbl1[g] <= v && (h >= lx) && (dx < 11'd256) && (w >= ly) && (dy < 11'd16);
                 ci1[g]  <= dx[7:4];
                 gc1[g]  <= dx[3:0];
                 gr1[g]  <= dy[3:0];
             end
-            wire [103:0] txt = o[170:67];
+            wire [127:0] txt = o[194:67];
             wire [7:0]   chr = txt[ci1[g]*8 +: 8];
             always @(posedge clk_pix) begin
                 bit2[g] <= cell_bit(chr, gr1[g], gc1[g]);

@@ -23,7 +23,7 @@ module tb_hdmi;
     wire [15:0] fb_data = {fx[4:0], fy[5:0], 5'b10101};
 
     // ---- 疊圖: 只有紅色物體，外框 (100,120)-(259,279)，距離 346 mm，形狀 S
-    localparam integer OVW = 171;
+    localparam integer OVW = 195;
     localparam integer NO = 12;
     reg  [NO-1:0]    valid = 12'b1;
     reg  [NO*11-1:0] xmin = {121'd0, 11'd100}, xmax = {121'd0, 11'd259};
@@ -159,48 +159,43 @@ module tb_hdmi;
         chk("box right (259,200)",      img[259][200], 24'hFF2020);
         chk("box bottom (150,279)",     img[150][279], 24'hFF2020);
         chk("inside box (180,200)",     img[180][200], vid(180, 200));
-        $display("---- label (above box at y=102..117, x=100..307) ----");
-        // 標籤背景是黑色，文字是紅色；統計標籤區內紅色像素
+        $display("---- label (above box at y=102..117, x=100..355) ----");
+        // 「紅 正方形 距離34.6cm」: 格 0 紅, 1 空, 2..4 正方形, 5 空, 6..7 距離, 8..13 "34.6cm", 14..15 空
+        // 有字的格: 背景黑、文字紅
         tpx = 0;
-        for (i = 100; i < 292; i = i + 1)
-            for (j = 102; j < 118; j = j + 1)
-                if (img[i][j] == 24'hFF2020) tpx = tpx + 1;
-                else if (img[i][j] != 24'h000000) begin
-                    if (errors < 20) $display("FAIL label px (%0d,%0d) = %h", i, j, img[i][j]);
-                    errors = errors + 1;
-                end
+        for (i = 100; i < 356; i = i + 1)
+            if ((i - 100) / 16 != 1 && (i - 100) / 16 != 5 && (i - 100) / 16 < 14)
+                for (j = 102; j < 118; j = j + 1)
+                    if (img[i][j] == 24'hFF2020) tpx = tpx + 1;
+                    else if (img[i][j] != 24'h000000) begin
+                        if (errors < 20) $display("FAIL label px (%0d,%0d) = %h", i, j, img[i][j]);
+                        errors = errors + 1;
+                    end
         $display("     label red pixels = %0d", tpx);
-        // 「紅正方形 _ __34.6cm」: 格 0..3 中文，格 4..6 空白，格 7 = '3'
-        // 中文格 n 第 r 列 = cjk_row；逐點比對 4 個中文字
-        for (i = 0; i < 4; i = i + 1)
-            for (j = 0; j < 16; j = j + 1)
-                for (tpx = 0; tpx < 16; tpx = tpx + 1)
-                    if ((img[100 + i*16 + tpx][102 + j] == 24'hFF2020) !==
-                        exp_cjk(i == 0 ? 0 : 3 + i, j, tpx)) begin
-                        if (errors < 20) $display("FAIL cjk cell %0d (%0d,%0d)", i, tpx, j);
-                        errors = errors + 1;
-                    end
+        // 中文格逐點比對: 格 -> 字索引
+        for (i = 0; i < 8; i = i + 1)
+            if (i != 1 && i != 5)
+                for (j = 0; j < 16; j = j + 1)
+                    for (tpx = 0; tpx < 16; tpx = tpx + 1)
+                        if ((img[100 + i*16 + tpx][102 + j] == 24'hFF2020) !==
+                            exp_cjk(i == 0 ? 0 : i <= 4 ? i + 2 : i + 7, j, tpx)) begin
+                            if (errors < 20) $display("FAIL cjk cell %0d (%0d,%0d)", i, tpx, j);
+                            errors = errors + 1;
+                        end
         tpx = 0;
-        // 「紅正方形距離34.6cm」: 格 4、5 = 距離 (中文字 13、14)，格 6 = '3'，格 8 = '.'，格 10、11 = cm，格 12 空白
-        for (i = 4; i < 6; i = i + 1)
-            for (j = 0; j < 16; j = j + 1)
-                for (tpx = 0; tpx < 16; tpx = tpx + 1)
-                    if ((img[100 + i*16 + tpx][102 + j] == 24'hFF2020) !== exp_cjk(i + 9, j, tpx)) begin
-                        if (errors < 20) $display("FAIL cjk cell %0d (%0d,%0d)", i, tpx, j);
-                        errors = errors + 1;
-                    end
-        tpx = 0;
-        chk("'3' row0 x+3", img[100 + 6*16 + 3][102], 24'h000000);
-        chk("'3' row0 x+4", img[100 + 6*16 + 4][102], 24'hFF2020);
-        chk("'3' row0 x+11", img[100 + 6*16 + 11][103], 24'hFF2020);
-        chk("'.' cell 8 row5 x+6", img[100 + 8*16 + 6][102 + 10], 24'hFF2020);
-        chk("'c' row2 x+4", img[100 + 10*16 + 4][102 + 4], 24'hFF2020);
-        chk("'m' row2 x+2", img[100 + 11*16 + 2][102 + 4], 24'hFF2020);
-        chk("cell 12 transparent", img[100 + 12*16 + 6][110], vid(100 + 12*16 + 6, 110));
+        chk("cell 1 transparent", img[100 + 1*16 + 6][106], vid(100 + 1*16 + 6, 106));
+        chk("cell 5 transparent", img[100 + 5*16 + 6][106], vid(100 + 5*16 + 6, 106));
+        chk("cell 14 transparent", img[100 + 14*16 + 6][110], vid(100 + 14*16 + 6, 110));
+        chk("'3' row0 x+3", img[100 + 8*16 + 3][102], 24'h000000);
+        chk("'3' row0 x+4", img[100 + 8*16 + 4][102], 24'hFF2020);
+        chk("'3' row0 x+11", img[100 + 8*16 + 11][103], 24'hFF2020);
+        chk("'.' cell 10 row5 x+6", img[100 + 10*16 + 6][102 + 10], 24'hFF2020);
+        chk("'c' row2 x+4", img[100 + 12*16 + 4][102 + 4], 24'hFF2020);
+        chk("'m' row2 x+2", img[100 + 13*16 + 2][102 + 4], 24'hFF2020);
         // ASCII 畫出整個標籤，方便目視
         for (j = 102; j < 118; j = j + 1) begin
             $write("     ");
-            for (i = 100; i < 308; i = i + 1) $write("%s", img[i][j] == 24'hFF2020 ? "#" : ".");
+            for (i = 100; i < 356; i = i + 1) $write("%s", img[i][j] == 24'hFF2020 ? "#" : ".");
             $write("\n");
         end
         if (errors == 0) $display("PASS");

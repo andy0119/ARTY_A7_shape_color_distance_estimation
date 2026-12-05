@@ -379,7 +379,7 @@ module top #(
                                      .busy(tx_busy), .txd(uart_txd));
 
     // ------------------------------------------------------------------ HDMI 輸出
-    localparam integer OVW = 171;
+    localparam integer OVW = 195;
     wire [NOBJ*OVW-1:0] ov_bus;
     wire             ov_tgl, ov_ack;
     ovl_prep #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_ovl (
