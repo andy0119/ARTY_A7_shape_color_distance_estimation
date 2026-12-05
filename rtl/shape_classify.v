@@ -1,0 +1,141 @@
+`timescale 1ns/1ps
+// ---------------------------------------------------------------------------
+// shape_classify : 判斷形狀，並估計物體「邊長」的像素數 (給測距用)
+//
+//   三個比值 (百分比，循序除法求得):
+//     g = diag / (2*(W+H))     四個角都在 (沒轉的方形) 約 1.0，圓形 0.71
+//     f = N / (W*H)            輪廓面積 / 外框面積
+//     o = N / 八角形面積        外框再切掉四個 45 度角 (由 blob_tracker 提供)
+//   各形狀 (理論值，轉 0~45 度):
+//     方形   f 0.50~1.00   o 0.71~1.00   f+o >= 1.27
+//     圓形   f 0.785       o 0.95
+//     三角形 f 0.46~0.50   o 0.67~0.70   f+o <= 1.20
+//   判斷順序:
+//     a >= TH_ASYM                        -> 'T' 三角形 (a = 切角不對稱度 / (W+H)；
+//                                            方、圓、長方形中心對稱，a = 0；三角形任何角度 a >= 0.33)
+//     g >= TH_DIAG 且 f >= TH_SQUARE      -> 'S' / 'R' (長寬比 > 1.4)  (正放的方塊)
+//     o >= TH_CIRC_O 且 f >= TH_CIRC_F    -> 'C' 圓形
+//     f + o >= TH_ROT                     -> 'S' / 'R'  (斜放的方塊)
+//     f >= TH_TRI                         -> 'T' 三角形
+//   無物體 '-'，太小或無法判斷 '?'
+//
+//   邊長估計 (不受旋轉影響，用輪廓面積 N 開根號):
+//     正方形 sqrt(N)        圓形 (直徑) sqrt(N)*1.128     三角形 (正三角形邊長) sqrt(N)*1.520
+//     長方形、無法判斷: 外框短邊
+//   每 16 個時脈重新計算一次 (輸入在一個影格內不變)
+// ---------------------------------------------------------------------------
+module shape_classify #(
+    parameter integer TH_DIAG   = 82,
+    parameter integer TH_SQUARE = 65,
+    parameter integer TH_CIRC_O = 88,
+    parameter integer TH_CIRC_F = 70,
+    parameter integer TH_ROT    = 122,
+    parameter integer TH_TRI    = 35,
+    parameter integer TH_ASYM   = 15,     // asym / (W+H) >= 0.15 -> 三角形 (理論 >= 0.33，方/圓 = 0)
+    parameter integer MIN_SIDE  = 12
+)(
+    input  wire        clk,
+    input  wire        valid,
+    input  wire [10:0] w,
+    input  wire [10:0] h,
+    input  wire [19:0] cnt,            // 輪廓面積
+    input  wire [12:0] diag,
+    input  wire [19:0] oct,            // 八角形面積
+    input  wire [11:0] asym,           // 切角不對稱度
+    output reg  [7:0]  shape,          // ASCII
+    output reg  [10:0] size            // 邊長 (像素)
+);
+    // ---- 前置暫存器
+    reg  [21:0] area;
+    reg  [26:0] n100;
+    reg  [19:0] d100;
+    reg  [12:0] wh2;
+    reg  [18:0] a100;
+    reg  [11:0] whs;
+    reg  [10:0] mn;
+    reg         rect, tiny, v1;
+    always @(posedge clk) begin
+        area <= w * h;
+        n100 <= cnt * 7'd100;
+        d100 <= diag * 7'd100;
+        a100 <= asym * 7'd100;
+        whs  <= {1'b0, w} + {1'b0, h};
+        wh2  <= {1'b0, w, 1'b0} + {1'b0, h, 1'b0};
+        mn   <= (w < h) ? w : h;
+        rect <= ({w, 3'b0} + {w, 1'b0} > {h, 3'b0} + {h, 2'b0} + {h, 1'b0}) ||   // w*10 > h*14
+                ({h, 3'b0} + {h, 1'b0} > {w, 3'b0} + {w, 2'b0} + {w, 1'b0});
+        tiny <= (w < MIN_SIDE) || (h < MIN_SIDE);
+        v1   <= valid;
+    end
+
+    // ---- 循序計算
+    reg  [3:0]  st = 4'd0;
+    reg  [27:0] nf, no, ng, na;            // 被除數 (餘數)
+    reg  [21:0] df, dn;
+    reg  [12:0] dg;
+    reg  [11:0] da;
+    reg  [6:0]  qf, qo, qg, qa;           // 百分比 (上限 127)
+    reg  [19:0] sq_n;                  // 開根號
+    reg  [19:0] sq_r;
+    reg  [19:0] sq_b;
+    reg  [10:0] mn_l;
+    reg         rect_l, tiny_l, v_l;
+    reg  [7:0]  shp;
+    wire [2:0]  di = 3'd7 - st[2:0];   // st 1..7 -> 位元 6..0
+    wire [27:0] df_s = {6'd0, df} << di;
+    wire [27:0] dn_s = {6'd0, dn} << di;
+    wire [27:0] dg_s = {15'd0, dg} << di;
+    wire [27:0] da_s = {16'd0, da} << di;
+    wire [20:0] sq_t = {1'b0, sq_r} + {1'b0, sq_b};
+    wire [7:0]  fo   = {1'b0, qf} + {1'b0, qo};
+    reg  [19:0] szm;
+
+    always @(posedge clk) begin
+        st <= st + 4'd1;
+        if (st == 4'd0) begin
+            nf <= {1'b0, n100}; no <= {1'b0, n100}; ng <= {8'd0, d100}; na <= {9'd0, a100}; da <= whs;
+            df <= area; dn <= {2'b0, oct}; dg <= wh2;
+            qf <= 7'd0; qo <= 7'd0; qg <= 7'd0; qa <= 7'd0;
+            sq_n <= cnt; sq_r <= 20'd0; sq_b <= 20'h40000;
+            mn_l <= mn; rect_l <= rect; tiny_l <= tiny; v_l <= v1;
+        end else begin
+            if (st <= 4'd7) begin
+                if (nf >= df_s) begin nf <= nf - df_s; qf[di] <= 1'b1; end
+                if (no >= dn_s) begin no <= no - dn_s; qo[di] <= 1'b1; end
+                if (ng >= dg_s) begin ng <= ng - dg_s; qg[di] <= 1'b1; end
+                if (na >= da_s) begin na <= na - da_s; qa[di] <= 1'b1; end
+            end
+            if (st <= 4'd10) begin
+                if ({1'b0, sq_n} >= sq_t) begin
+                    sq_n <= sq_n - sq_t[19:0];
+                    sq_r <= (sq_r >> 1) + sq_b;
+                end else
+                    sq_r <= sq_r >> 1;
+                sq_b <= sq_b >> 2;
+            end
+            if (st == 4'd11) begin
+                if (!v_l)                                  shp <= "-";
+                else if (tiny_l)                           shp <= "?";
+                else if (qa >= TH_ASYM && qf >= TH_TRI)    shp <= "T";
+                else if (qg >= TH_DIAG && qf >= TH_SQUARE) shp <= rect_l ? "R" : "S";
+                else if (qo >= TH_CIRC_O && qf >= TH_CIRC_F) shp <= "C";
+                else if (fo >= TH_ROT)                     shp <= rect_l ? "R" : "S";
+                else if (qf >= TH_TRI)                     shp <= "T";
+                else                                       shp <= "?";
+            end
+            if (st == 4'd12) begin
+                case (shp)
+                    "S": szm <= {sq_r[10:0], 8'd0};
+                    "C": szm <= sq_r[10:0] * 9'd289;     // x 1.128
+                    "T": szm <= sq_r[10:0] * 9'd389;     // x 1.520
+                    "-": szm <= 20'd0;
+                    default: szm <= {mn_l, 8'd0};  // 長方形、無法判斷: 短邊
+                endcase
+            end
+            if (st == 4'd13) begin
+                shape <= shp;
+                size  <= szm[18:8] + {10'd0, szm[7]};   // 四捨五入
+            end
+        end
+    end
+endmodule
