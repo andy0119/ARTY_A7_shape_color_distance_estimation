@@ -37,7 +37,7 @@
 \vspace{2em}
 
 本手冊說明從燒錄 bitstream 到在 HDMI 螢幕上看到「\lbl{紅\_正方形\_距離30.1cm}」這類標籤的完整流程，
-最後附上關閉步驟。這個設計是純 FPGA 硬體，不用開 Linux，也不用網路線。
+最後附上安全關閉的步驟。這個設計是純 FPGA 硬體，不用開 Linux，也不用網路線。
 請照順序操作，每一步都附有畫面上應該看到的文字，可以對照確認有沒有走對。
 
 \begin{center}
@@ -215,13 +215,33 @@ LD0 & 狀態燈 & 藍：初始化中；綠：相機正常；紅：相機讀不�
 \end{itemize}
 調好後把 SW3 撥回去。門檻斷電後會回到預設值。
 
-\section*{關閉}
+\section*{安全關閉}
 
-\begin{enumerate}
-\item \textbf{序列埠}：關掉 PuTTY / MobaXterm 的分頁，或檢視工具的視窗。
-\item \textbf{斷電}：拔掉 Arty 的 micro-USB。bitstream 也會跟著消失，下次要從第 2 步重新開始。
-\item \textbf{Vivado}：關閉 Hardware Manager，或直接關掉 Vivado。
-\end{enumerate}
+板子沒有作業系統，不用「關機指令」，斷電就是關機。重點是\textbf{順序}：先讓電腦端的程式放開板子，再拔電，最後才動 PMOD 模組。
+
+\subsection*{1. 關掉序列埠程式}
+關掉 PuTTY / MobaXterm 的序列埠分頁，或 \texttt{dist\_viewer.py} 的視窗。
+沒關就拔線，PuTTY 會跳錯誤，下次插上時 COM 埠也可能被佔住（出現「拒絕存取」）。
+
+\subsection*{2. 讓 Vivado 放開板子}
+在 Vivado 的 Hardware Manager 左側，對 \texttt{xc7a100t\_0} 上一層的 \texttt{localhost} 按右鍵 → \textbf{Close Server}；
+或直接關掉 Vivado。用批次燒錄 (\texttt{program.tcl}) 的話，燒完就已經放開，不用做這步。
+
+\subsection*{3. 拔掉 micro-USB（斷電）}
+Arty 只靠這條 USB 供電，拔掉後板子上的燈全部熄滅，就是關機完成。
+沒有要先按的按鈕，也不會傷到板子。bitstream 存在 FPGA 內部，斷電就消失，下次開機要從「開機步驟」第 2 步重新燒錄。
+距離校正值 K 和 t/T、m/M 調過的門檻也會回到預設值。
+
+\subsection*{4. 收攝影機與 HDMI 模組（要收起來時才做）}
+\begin{itemize}
+\item \textbf{一定要在斷電之後}才拔 OV5640（JC+JD）和 PMOD-HDMI（JB）。通電時插拔可能燒壞模組或 FPGA 腳位。
+\item 拔 PMOD 時兩手捏住模組平行往外拉，不要左右扳，以免針腳彎掉。
+\item 下次插回去時注意方向：模組上的 VCC/GND 要對到板子 PMOD 的 VCC/GND（第 6、12 腳是 3.3V，第 5、11 腳是 GND）。
+\item HDMI 線、螢幕的電源可以隨時拔，不影響板子。
+\end{itemize}
+
+\subsection*{快速版}
+關 PuTTY → 關 Vivado（或 Close Server）→ 拔 micro-USB → 燈全熄 → （要收的話）再拔攝影機和 HDMI 模組。
 
 \section*{參考數字}
 
