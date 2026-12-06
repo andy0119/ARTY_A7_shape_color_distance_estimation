@@ -52,9 +52,22 @@ module tb_pipeline;
             assign w[c] = r_valid[c] ? xmax[c*11 +: 11] - xmin[c*11 +: 11] + 11'd1 : 11'd0;
             assign h[c] = r_valid[c] ? ymax[c*11 +: 11] - ymin[c*11 +: 11] + 11'd1 : 11'd0;
             shape_classify u_s (.clk(clk), .valid(r_valid[c]), .w(w[c]), .h(h[c]), .cnt(hull[c*20 +: 20]), .diag(diag[c*13 +: 13]),
-                                .oct(oct[c*20 +: 20]), .asym(asym[c*12 +: 12]), .shape(shape[c]), .size(size[c]));
+                                .oct(oct[c*20 +: 20]), .asym(asym[c*12 +: 12]),
+                                .cx(11'd320), .cy(11'd240), .comp(1'b0), .shape(shape[c]), .size(size[c]));
         end
     endgenerate
+
+    // 立體側面補償: 用實際外框中心，comp = 1 (紅方 o=0、紅長方 o=1)
+    wire [7:0]  shp_c0, shp_c1;
+    wire [10:0] sz_c0, sz_c1;
+    shape_classify u_c0 (.clk(clk), .valid(r_valid[0]), .w(w[0]), .h(h[0]), .cnt(hull[0*20 +: 20]),
+        .diag(diag[0*13 +: 13]), .oct(oct[0*20 +: 20]), .asym(asym[0*12 +: 12]),
+        .cx((xmin[0*11 +: 11] + xmax[0*11 +: 11]) >> 1), .cy((ymin[0*11 +: 11] + ymax[0*11 +: 11]) >> 1),
+        .comp(1'b1), .shape(shp_c0), .size(sz_c0));
+    shape_classify u_c1 (.clk(clk), .valid(r_valid[1]), .w(w[1]), .h(h[1]), .cnt(hull[1*20 +: 20]),
+        .diag(diag[1*13 +: 13]), .oct(oct[1*20 +: 20]), .asym(asym[1*12 +: 12]),
+        .cx((xmin[1*11 +: 11] + xmax[1*11 +: 11]) >> 1), .cy((ymin[1*11 +: 11] + ymax[1*11 +: 11]) >> 1),
+        .comp(1'b1), .shape(shp_c1), .size(sz_c1));
 
     // 測距
     reg        new_res = 0, cal = 0;
@@ -154,7 +167,7 @@ module tb_pipeline;
         send_frame;                          // 第 2 影格
         @(negedge pclk) vsync = 1;           // 第 3 個 frame_sync -> 鎖存第 2 影格
         repeat (20) @(negedge pclk);
-        repeat (60) @(posedge clk);          // 形狀判斷 / 邊長 (循序計算) 延遲
+        repeat (150) @(posedge clk);         // 形狀判斷 / 邊長 (循序計算，64 時脈一輪) 延遲
 
         $display("---- frame ----");
         check("frame_w", fw, 640);
@@ -219,6 +232,14 @@ module tb_pipeline;
         check_range("Y size (rotated 56)", size[9], 54, 58);
         check_range("B2 size (60)", size[7], 59, 61);
         check_range("G2 size (60 rounded)", size[4], 57, 61);
+
+        $display("---- cube side-face compensation (f = 690) ----");
+        // 紅方 中心 (239,139): |dx|+|dy| = 81+101 -> sqrt(6400*690/872) = 71.1
+        check_range("R size comp", sz_c0, 70, 72);
+        check_c("R shape comp", shp_c0, "S");
+        // 紅長方 中心 (539,319): 短邊 h=40, |dy| = 79 -> 40*690/769 = 35.9
+        check_range("R2 size comp", sz_c1, 35, 36);
+        check_c("R2 shape comp", shp_c1, "R");
 
         $display("---- distance (default K) ----");
         meas = {w[11], w[10], w[9], w[8], w[7], w[6], w[5], w[4], w[3], w[2], w[1], w[0]};

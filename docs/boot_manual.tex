@@ -1,0 +1,288 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{Times New Roman}
+\setmonofont[Scale=0.9]{Courier New}
+\setCJKmainfont[BoldFont={Microsoft JhengHei Bold}]{MingLiU}
+\setCJKmonofont{MingLiU}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{fancyvrb}
+\usepackage{titlesec}
+\usepackage{xcolor}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.5em}
+\linespread{1.15}
+\titleformat{\section}{\LARGE\bfseries}{}{0pt}{}
+\titleformat{\subsection}{\large\bfseries}{}{0pt}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{}{0pt}{}
+\setlist{itemsep=0.1em,topsep=0.2em}
+\newcommand{\menu}[1]{\textbf{#1}}
+\newcommand{\lbl}[1]{\begingroup\xeCJKsetup{CJKecglue={}}#1\endgroup}
+\newcommand{\arr}{ $\rightarrow$ }
+\newenvironment{note}{\begin{list}{}{\leftmargin=1.5em\rightmargin=1.5em}\item\relax}{\end{list}}
+\fvset{fontsize=\small,xleftmargin=0em}
+
+\begin{document}
+
+\begin{center}
+\vspace*{2.5em}
+{\huge Arty A7 顏色形狀辨識與測距開機手冊}\\[0.8em]
+{\large OV5640 相機 + PMOD-HDMI · Windows 手動流程}\\[3em]
+{\large 2026-12-06}
+\end{center}
+\vspace{2em}
+
+本手冊說明從燒錄 bitstream 到在 HDMI 螢幕上看到「\lbl{紅\_正方形\_距離30.1cm}」這類標籤的完整流程，
+最後附上關閉步驟。這個設計是純 FPGA 硬體，不用開 Linux，也不用網路線。
+請照順序操作，每一步都附有畫面上應該看到的文字，可以對照確認有沒有走對。
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+項目 & 設定值 \\
+\midrule
+FPGA & xc7a100t（Arty A7-100T） \\
+序列埠 & \texttt{921600} 8N1，無流量控制 \\
+相機 & PMOD-CAMERA v1.0（MUSE LAB，OV5640），插 JC + JD \\
+HDMI & PMOD-HDMI v1.1（MUSE LAB），插 JB，640×480 @ 60 Hz \\
+辨識顏色 & 紅、綠、藍、黃，每色最多 3 個物體 \\
+辨識形狀 & 正方形、長方形、圓形、三角形 \\
+方塊大小 & 邊長 2 cm（所有方塊一樣大） \\
+校正距離 & 300 mm（按 BTN1） \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section*{事前準備}
+
+\subsubsection*{軟體}
+\begin{itemize}
+\item Vivado：只會用到 Hardware Manager，免費的 Vivado Lab Edition 就夠了。
+\item PuTTY 或 MobaXterm：當序列埠終端機，看辨識結果的文字。
+\item Python（選擇性）：要用 PC 端檢視工具才需要，先執行 \texttt{pip install pyserial numpy matplotlib}。
+\end{itemize}
+
+\subsubsection*{檔案}
+\begin{itemize}
+\item \texttt{arty\_ov5640\_distance.bit}：用桌面 \texttt{Arty\_A7} 資料夾裡的那一個。
+\item GitHub 專案（\texttt{bitstream/} 資料夾裡也有同一個 bit 檔）：\newline
+{\small\texttt{github.com/andy0119/ARTY\_A7\_shape\_color\_distance\_estimation}}
+\item \texttt{tools/dist\_viewer.py}（選擇性）：PC 端檢視工具，在同一個 GitHub 專案裡。
+\end{itemize}
+
+\subsubsection*{接線}
+\begin{itemize}
+\item micro-USB 接板子的 \textbf{J10}（電源開關旁），另一端接電腦，負責供電、JTAG 和 UART。
+\item PMOD-CAMERA 插在 \textbf{JC + JD}（板子右側兩個 Pmod）。
+\item PMOD-HDMI 插在 \textbf{JB}，HDMI 線接螢幕。
+\item 四個滑動開關 SW0～SW3 全部\textbf{往下撥}（預設值）。
+\end{itemize}
+
+\begin{note}
+\textbf{注意：}micro-USB 線一定要能傳資料。有些手機或行動電源附的線只能充電，插上去紅色電源燈
+LD13 會亮，但電腦完全認不到板子（Vivado 找不到、也沒有 COM 埠）。
+\end{note}
+
+\subsubsection*{擺放}
+\begin{itemize}
+\item 相機鏡頭\textbf{垂直朝下}拍桌面，高度約 30 cm。斜著拍的話，畫面上方的方塊離相機比較遠，同一個平面上的距離會不一樣。
+\item 背景用白色或淺色的紙，不要有紅、綠、藍、黃的東西；光線均勻，避免方塊有很深的影子。
+\item 同一種顏色最多放 3 個，方塊之間至少隔開一點，碰在一起的同色方塊會被當成一個。
+\end{itemize}
+
+\section*{開機步驟}
+
+\subsection*{1. 確認板子連上電腦}
+插上 micro-USB 時，Windows 會發出「叮」的裝置連接聲。到\menu{裝置管理員}\arr\menu{連接埠 (COM 和 LPT)}，
+應該會看到一個 \textbf{USB Serial Port (COMx)}，記下 x 的數字（這台電腦是 \texttt{COM3}）。
+
+\subsection*{2. 開序列埠（要在燒錄之前）}
+PuTTY：\menu{Session}\arr Connection type 選 \menu{Serial}\arr Serial line 填 \texttt{COM3}\arr Speed 填
+\textbf{921600}\arr 左邊 \menu{Connection}\arr\menu{Serial} 裡的 Flow control 設 \textbf{None}\arr\menu{Open}。
+
+MobaXterm：\menu{Session}\arr\menu{Serial}\arr Serial port 選 \textbf{USB Serial Port (COMx)}\arr Speed \textbf{921600}\arr
+Advanced 裡的 Flow control 設 None。
+
+\begin{note}
+\textbf{速度一定要是 921600}，不是人臉辨識用的 115200。填錯的話只會看到亂碼。
+\end{note}
+
+\subsection*{3. 用 Vivado 燒錄 bitstream}
+\menu{Open Hardware Manager}\arr\menu{Open Target}\arr\menu{Auto Connect}\arr 在 \texttt{xc7a100t\_0} 上按右鍵\arr
+\menu{Program Device}\arr 選 \texttt{arty\_ov5640\_distance.bit}\arr\menu{Program}。
+
+燒完後，序列埠會馬上印出開機訊息：
+\begin{Verbatim}
+== Arty A7 + OV5640 color block distance meter ==
+INFO F=0640x0480 FPS=015 PCLK=28000kHz K=013800 TH=096 MG=024 INIT=1
+     ID=5640 ERR=000 MAP=0 TRY=001
+\end{Verbatim}
+（實際上 \texttt{INFO} 是同一行，這裡為了排版拆成兩行）
+
+\begin{itemize}
+\item \texttt{ID=5640}、\texttt{ERR=000}：相機通訊正常，板子上的 RGB LED（LD0）變\textbf{綠色}。
+\item \texttt{FPS=015}：相機每秒送 15 張影像。是 0 的話表示相機沒有輸出影像。
+\item \texttt{K=013800}：測距常數，預設值是 2 cm 方塊 × 焦距 690 像素（2026-12-06 實測校正）。
+\end{itemize}
+
+\subsection*{4. 看 HDMI 畫面}
+螢幕會顯示相機畫面。每個偵測到的方塊都會畫上該顏色的框，框的上方有標籤，例如：
+\begin{center}
+\lbl{\textcolor[RGB]{220,30,30}{紅\_正方形\_距離30.1cm}}\qquad
+\lbl{\textcolor[RGB]{20,150,20}{綠\_圓形\_距離29.8cm}}\qquad
+\lbl{\textcolor[RGB]{30,90,220}{藍\_三角形\_距離30.4cm}}
+\end{center}
+板子上的 LED0～LED3 分別代表畫面裡有沒有\textbf{紅、綠、藍、黃}的方塊。
+
+\begin{note}
+\textbf{螢幕沒有畫面：}把 SW0 往上撥（HDMI 正負端對調）再試一次。這塊 PMOD-HDMI 實測是 SW0 放下才正確，換別片板子時可能要撥上去。
+\end{note}
+
+\subsection*{5. 看序列埠的辨識結果}
+序列埠每 3 個影格更新一次，每種顏色一行、每行 3 個物體（以下是格式範例）：
+\begin{Verbatim}
+R1:S D=00301 W=053 H=052 X=239 Y=139 N=002650 | R2:- ... | R3:- ...
+G1:C D=00298 W=054 H=053 X=450 Y=140 N=002180 | G2:- ... | G3:- ...
+B1:T ...
+Y1:- ...
+\end{Verbatim}
+
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+欄位 & 意義 \\
+\midrule
+\texttt{R1}～\texttt{R3} & 紅色第 1～3 個物體（\texttt{G} 綠、\texttt{B} 藍、\texttt{Y} 黃） \\
+冒號後的字母 & 形狀：\texttt{S} 正方形、\texttt{R} 長方形、\texttt{C} 圓形、\texttt{T} 三角形、\texttt{?} 無法判斷、\texttt{-} 沒有物體 \\
+\texttt{D} & 距離，單位 mm（\texttt{00301} = 30.1 cm） \\
+\texttt{W} / \texttt{H} & 外框寬、高（像素，640×480 座標） \\
+\texttt{X} / \texttt{Y} & 外框中心 \\
+\texttt{N} & 物體的像素數 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{6. 校正距離（建議每次開機做一次）}
+拿一個方塊放在離鏡頭\textbf{剛好 30 cm} 的地方（量鏡頭到方塊上表面），畫面裡最好只有它，按一次 \textbf{BTN1}
+（或在序列埠輸入 \texttt{c}）。FPGA 會拿畫面中最大的物體重新計算 \texttt{K}，四種顏色共用。
+之後按 \textbf{BTN3}（或輸入 \texttt{i}）印出 \texttt{INFO}，可以看到新的 \texttt{K}。
+
+\begin{note}
+校正值存在 FPGA 裡，重新打開序列埠不會消失；但斷電或重新燒錄後會回到預設值，要再校正一次。
+\end{note}
+
+\subsection*{7. PC 端檢視工具（選擇性）}
+先\textbf{關掉 PuTTY / MobaXterm}（否則 COM3 會被佔住），在專案資料夾執行：
+\begin{Verbatim}
+python tools/dist_viewer.py COM3 --auto
+\end{Verbatim}
+視窗會顯示相機快照（160×120）、每個方塊的外框、形狀與距離。
+
+\section*{操作}
+
+開關、按鈕和序列埠指令可以隨時使用，不用重新燒錄。序列埠指令直接打字母就會生效，不用按 Enter。
+
+\begin{center}
+\begin{tabularx}{\textwidth}{>{\ttfamily}l l X}
+\toprule
+\normalfont 控制 & 名稱 & 作用 \\
+\midrule
+SW0 & HDMI 極性 & 放下（預設）：正常；往上：HDMI 正負端對調，換板子沒畫面時用 \\
+SW1 & 除錯模式 & 往上：序列埠的 \texttt{W/H/X/Y} 改成形狀特徵 f/o/g/a（百分比），\texttt{N} 改成測距用的邊長 \\
+SW2 & 側面補償 & 放下（預設）：立體方塊，扣掉斜看到的側面；往上：平的紙片，不補償 \\
+SW3 & 顯示偵測像素 & 往上：被判定成目標顏色的像素在 HDMI 上變洋紅色，調門檻時用 \\
+BTN0 / s & 快照 & 傳一張 160×120 的影像到 PC（給檢視工具用） \\
+BTN1 / c & 校正 & 方塊放在 30 cm 處，重新計算測距常數 K \\
+BTN2 / r & 重設相機 & 重新初始化相機 \\
+BTN3 / i & 資訊 & 印出 \texttt{INFO} 那一行 \\
+t / T & 飽和度門檻 & 降低 / 提高 8（預設 96） \\
+m / M & 彩度門檻 & 降低 / 提高 8（預設 24） \\
+LED0～3 & 偵測燈 & 畫面中有 紅 / 綠 / 藍 / 黃 的方塊 \\
+LD0 & 狀態燈 & 藍：初始化中；綠：相機正常；紅：相機讀不到 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsubsection*{顏色門檻怎麼調}
+把 SW3 往上撥，看 HDMI 畫面上的洋紅色：
+\begin{itemize}
+\item 背景（桌面、紙、手）也出現洋紅色雜點 \arr 門檻太低，按 \texttt{T} 或 \texttt{M} 提高。
+\item 方塊沒有被洋紅色塗滿（深綠、深藍方塊常見）\arr 門檻太高，按 \texttt{t} 或 \texttt{m} 降低。
+\end{itemize}
+調好後把 SW3 撥回去。門檻斷電後會回到預設值。
+
+\section*{關閉}
+
+\begin{enumerate}
+\item \textbf{序列埠}：關掉 PuTTY / MobaXterm 的分頁，或檢視工具的視窗。
+\item \textbf{斷電}：拔掉 Arty 的 micro-USB。bitstream 也會跟著消失，下次要從第 2 步重新開始。
+\item \textbf{Vivado}：關閉 Hardware Manager，或直接關掉 Vivado。
+\end{enumerate}
+
+\section*{參考數字}
+
+2026-12-05 在同一塊板子上實測（2 cm 方塊，相機從上往下拍，未校正）：
+
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+物體 & 判斷結果 & 量到的距離 \\
+\midrule
+紅色長方形 & 長方形 & 38.5 cm \\
+紅色圓形 & 圓形 & 41.8 cm \\
+黃色正方形 & 正方形 & 36.4 cm \\
+藍色正方形 ×2 & 正方形 & 38.1 / 39.0 cm \\
+綠色正方形（斜放） & 正方形 & 37.1 cm \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{itemize}
+\item 影像 640×480、每秒 15 張，相機像素時脈約 28 MHz。
+\item 測距的原理是「方塊實際大小已知，畫面上越小就越遠」：距離 = K ÷ 邊長（像素）。
+2 cm 方塊在 30 cm 時約 53 像素寬，差 1 個像素大約是 ±0.6 cm。
+\item 可以偵測到大約 90 cm。更遠時方塊少於 300 個像素，會被當成雜點濾掉。
+\end{itemize}
+
+\section*{排錯}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{0.33\textwidth} X}
+\toprule
+現象 & 原因與處理 \\
+\midrule
+電源燈 LD13 有亮，但電腦沒有「叮」、裝置管理員沒有 COM 埠 &
+USB 線只能充電、不能傳資料，或電腦的 USB 孔有問題。換一條線、換一個 USB 孔（不要接 Hub）。 \\
+Vivado 的 Auto Connect 找不到板子 &
+同上；或 Digilent 的 cable driver 沒裝。另外，同時開了兩個 Vivado 也會搶不到板子，關掉其中一個。 \\
+序列埠只有亂碼 & 速度不是 921600。 \\
+序列埠完全沒有字 &
+COM port 選錯，或還沒燒錄。到裝置管理員確認 Arty 的 COM 編號。 \\
+打開序列埠時顯示「拒絕存取」 &
+COM 埠被別的程式佔住（另一個 PuTTY、檢視工具）。只能有一個程式開著它。 \\
+\texttt{ID=FFFF}，\texttt{TRY} 一直增加 &
+讀不到相機。檢查相機有沒有插緊、是不是插在 JC + JD。 \\
+HDMI 螢幕沒有畫面 & 把 SW0 往上撥再試；確認 PMOD-HDMI 插在 JB、螢幕輸入源選對。 \\
+四種顏色都是 \texttt{-}，HDMI 畫面一片模糊 &
+鏡頭被碰歪或對著很近的東西。重新對準方塊，距離 30 cm 左右。 \\
+深綠、深藍方塊沒有框，或距離偏遠很多 &
+顏色只抓到一部分。開 SW3 看洋紅色，按 \texttt{t} / \texttt{m} 降低門檻；或讓光線更均勻。 \\
+畫面角落的方塊距離偏近，或方塊被判成圓形 &
+相機斜斜看到方塊的側面。確認 SW2 是放下的（側面補償開啟）；用平的紙片時才把 SW2 往上撥。 \\
+同一個平面上的方塊距離差很多 &
+相機沒有垂直朝下，或方塊有很深的影子。調整相機角度，再用 BTN1 校正一次。 \\
+某個方塊沒有框，但同色的其他方塊有 &
+同一種顏色已經有 3 個物體（畫面邊緣被切到的東西也算一個）。拿掉多的，或把畫面邊緣的同色雜物移開。 \\
+斷電或重新插 USB 之後一切都要重來 &
+bitstream 只燒在 SRAM，斷電就會消失，校正值也會重設。從第 2 步開序列埠、第 3 步燒錄重新開始。 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+本手冊根據專案 README 與 2026-12-05 實際上板測試整理，並加上實際操作時遇到的問題。
+
+\end{document}

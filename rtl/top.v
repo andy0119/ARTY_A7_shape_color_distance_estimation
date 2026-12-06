@@ -21,10 +21,10 @@ module top #(
     parameter integer BAUD         = 921_600,
     parameter integer CAL_DIST_MM  = 300,
     parameter integer OBJ_WIDTH_MM = 20,      // 方塊寬 2 cm (校正後以實測為準)
-    parameter integer FOCAL_PX     = 790,       // 實測: 2 cm 方塊在 30 cm 處寬約 50~56 px
+    parameter integer FOCAL_PX     = 690,       // 實測校正 (2026-12-06): 2 cm 方塊在 30 cm、補償側面後約 46 px -> K = 13800
     parameter integer STAT_EVERY   = 3,
     parameter [7:0]   TH_INIT      = 8'd96,
-    parameter [7:0]   MARGIN_INIT  = 8'd32      // TH = 最低飽和度 (/256)，MG = 最低彩度 (max-min)
+    parameter [7:0]   MARGIN_INIT  = 8'd24      // TH = 最低飽和度 (/256)，MG = 最低彩度 (max-min)
 )(
     input  wire       clk100,
     input  wire       ck_rst_n,
@@ -227,9 +227,10 @@ module top #(
     reg  [NOBJ*20-1:0] o_hull, o_oct;
     reg  [NOBJ*12-1:0] o_asym;
     reg  [10:0] o_fw, o_fh;
-    reg  [63:0] res_new_d;          // 延後 64 個時脈，等寬高/形狀/尺寸 (循序除法、開根號) 算完
+    reg  [7:0]  res_dly;            // 延後 160 個時脈，等寬高/形狀/尺寸 (循序除法、開根號) 算完
+    wire        res_go = (res_dly == 8'd160);
     always @(posedge clk) begin
-        res_new_d <= {res_new_d[62:0], res_new};
+        res_dly <= res_new ? 8'd1 : (res_dly == 8'd0 || res_go) ? 8'd0 : res_dly + 8'd1;
         if (res_new) begin       // 偵測結果在整個影格期間都穩定
             o_valid <= r_valid;
             o_xmin <= r_xmin; o_xmax <= r_xmax;
@@ -264,10 +265,11 @@ module top #(
             wire [10:0] sz;
             wire [27:0] dbg;
             assign o_dbg[c*28 +: 28] = dbg;
-            assign o_meas[c*11 +: 11] = sw[2] ? o_h[c*11 +: 11] : sz;   // SW2: 改用外框高度
+            assign o_meas[c*11 +: 11] = sz;
             shape_classify u_shape (
                 .clk(clk), .valid(o_valid[c]), .w(o_w[c*11 +: 11]), .h(o_h[c*11 +: 11]),
                 .cnt(o_hull[c*20 +: 20]), .diag(o_diag[c*13 +: 13]), .oct(o_oct[c*20 +: 20]), .asym(o_asym[c*12 +: 12]),
+                .cx(o_cx[c*11 +: 11]), .cy(o_cy[c*11 +: 11]), .comp(~sw[2]),   // SW2 往上: 平的紙片，不做側面補償
                 .shape(o_shape[c*8 +: 8]), .size(sz), .dbg(dbg));
         end
     endgenerate
@@ -279,7 +281,7 @@ module top #(
     wire [31:0]        k_fx;
 
     distance_multi #(.N(NOBJ), .CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX)) u_dist (
-        .clk(clk), .rst(rst), .new_res(res_new_d[63]), .valid(o_valid),
+        .clk(clk), .rst(rst), .new_res(res_go), .valid(o_valid),
         .meas_px(o_meas), .calibrate(cmd_cal),
         .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .upd(dist_upd));
 
