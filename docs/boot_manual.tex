@@ -98,13 +98,13 @@ LD13 會亮，但電腦完全認不到板子（Vivado 找不到、也沒有 COM 
 
 \subsection*{1. 確認板子連上電腦}
 插上 micro-USB 時，Windows 會發出「叮」的裝置連接聲。到\menu{裝置管理員}\arr\menu{連接埠 (COM 和 LPT)}，
-應該會看到一個 \textbf{USB Serial Port (COMx)}，記下 x 的數字（這台電腦是 \texttt{COM3}）。
+應該會看到一個 \textbf{USB Serial Port (COMX)}，記下 X 的數字（每台電腦不同，下面都寫成 \texttt{COMX}，填的時候換成你看到的數字）。
 
 \subsection*{2. 開序列埠（要在燒錄之前）}
-PuTTY：\menu{Session}\arr Connection type 選 \menu{Serial}\arr Serial line 填 \texttt{COM3}\arr Speed 填
+PuTTY：\menu{Session}\arr Connection type 選 \menu{Serial}\arr Serial line 填 \texttt{COMX}\arr Speed 填
 \textbf{921600}\arr 左邊 \menu{Connection}\arr\menu{Serial} 裡的 Flow control 設 \textbf{None}\arr\menu{Open}。
 
-MobaXterm：\menu{Session}\arr\menu{Serial}\arr Serial port 選 \textbf{USB Serial Port (COMx)}\arr Speed \textbf{921600}\arr
+MobaXterm：\menu{Session}\arr\menu{Serial}\arr Serial port 選 \textbf{USB Serial Port (COMX)}\arr Speed \textbf{921600}\arr
 Advanced 裡的 Flow control 設 None。
 
 \begin{note}
@@ -176,9 +176,9 @@ Y1:- ...
 \end{note}
 
 \subsection*{7. PC 端檢視工具（選擇性）}
-先\textbf{關掉 PuTTY / MobaXterm}（否則 COM3 會被佔住），在專案資料夾執行：
+先\textbf{關掉 PuTTY / MobaXterm}（否則 COMX 會被佔住），在專案資料夾執行：
 \begin{Verbatim}
-python tools/dist_viewer.py COM3 --auto
+python tools/dist_viewer.py COMX --auto
 \end{Verbatim}
 視窗會顯示相機快照（160×120）、每個方塊的外框、形狀與距離。
 

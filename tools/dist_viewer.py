@@ -3,9 +3,9 @@
 Arty A7 + OV5640 彩色方塊辨識 / 測距 PC 端檢視工具
 
   pip install pyserial numpy matplotlib
-  python tools/dist_viewer.py COM3            # 顯示量測 + 快照視窗
-  python tools/dist_viewer.py COM3 --auto     # 連續要求快照 (約 3~4 fps 的預覽)
-  python tools/dist_viewer.py COM3 --text     # 只在終端機印出文字
+  python tools/dist_viewer.py COMX            # 顯示量測 + 快照視窗
+  python tools/dist_viewer.py COMX --auto     # 連續要求快照 (約 3~4 fps 的預覽)
+  python tools/dist_viewer.py COMX --text     # 只在終端機印出文字
 
 FPGA 每色輸出一行，每色最多三個物體 (相連的同色像素算一個物體)，例如:
   R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=00350 ... | R3:- ...
@@ -168,7 +168,7 @@ def run_gui(link, auto):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("port", help="序列埠，例如 COM3 或 /dev/ttyUSB1")
+    ap.add_argument("port", help="序列埠，例如 COM4 或 /dev/ttyUSB1")
     ap.add_argument("--baud", type=int, default=921600)
     ap.add_argument("--auto", action="store_true", help="連續要求快照")
     ap.add_argument("--text", action="store_true", help="只印文字，不開視窗")

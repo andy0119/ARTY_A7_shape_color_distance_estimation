@@ -139,7 +139,7 @@ python tools/gen_tables.py
 
 ## 使用
 
-1. 先開序列埠（PuTTY：Serial、**COM3**、**921600**、Flow control None），再用 Vivado 燒錄 bitstream。
+1. 先開序列埠（PuTTY：Serial、**COMX**、**921600**、Flow control None），再用 Vivado 燒錄 bitstream。
 2. 開機會印出：
    ```
    == Arty A7 + OV5640 color block distance meter ==
@@ -159,9 +159,9 @@ python tools/gen_tables.py
 4. PC 工具（可看到快照、每個方塊的外框、形狀與距離）：
    ```powershell
    pip install pyserial numpy matplotlib
-   python tools/dist_viewer.py COM3 --auto
+   python tools/dist_viewer.py COMX --auto
    ```
-   （PuTTY 要先關掉，否則 COM3 會被佔住）
+   （PuTTY 要先關掉，否則 COMX 會被佔住）
 
 ### 開關 / 按鍵 / 指令
 
