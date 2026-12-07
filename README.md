@@ -2,9 +2,34 @@
 
 用一顆 OV5640 相機（DC-5M21-5640-B03-V1）在 Arty A7-100T 上**同時辨識紅、綠、藍、黃四色方塊**，
 判斷每個方塊的**形狀**（正方形 / 長方形 / 圓形 / 三角形），並算出各自的**距離**。
-全部影像處理都在 FPGA 內以串流方式完成（不需要 DDR 影格緩衝），結果經 USB-UART 輸出到 PC。
+全部影像處理都在 FPGA 內以 Verilog 串流方式完成（不用處理器、不需要 DDR 影格緩衝），
+結果即時疊加在 **HDMI 畫面**（中文標籤，例如「紅_正方形_距離29.5cm」），同時經 USB-UART 輸出到 PC。
 
 前提：每種顏色同時最多 **3 個**方塊（相連的同色像素算同一個物體），而且所有方塊**實際大小一樣**（預設 2 cm，校正一次即可全部通用）。
+
+## 成果
+
+| 硬體 | HDMI 輸出畫面 |
+|---|---|
+| <img src="docs/images/hardware.jpg" width="300"> | <img src="docs/images/hdmi_result.jpg" width="520"> |
+| Arty A7-100T，JB 接 PMOD-HDMI，JC + JD 接 PMOD-CAMERA（OV5640） | 六個 2 cm 物體放在距鏡頭約 30 cm 的同一平面 |
+
+上圖各物體的估測距離（實際距離約 30 cm，目測）：
+
+| 物體 | 估測距離 | 誤差 |
+|---|---|---|
+| 黃色正方形 | 29.0 cm | −3.3% |
+| 紅色長方形 | 29.5 cm | −1.7% |
+| 紅色圓形 | 31.3 cm | +4.3% |
+| 藍色正方形 | 31.4 cm | +4.7% |
+| 紅色正方形（畫面角落） | 32.0 cm | +6.7% |
+| 綠色正方形（畫面角落） | 32.7 cm | +9.0% |
+
+形狀全部判斷正確，平均絕對誤差 1.5 cm（約 4.9%）。綠色方塊顏色較暗，部分像素沒被判成綠色、面積偏小，所以距離偏遠。
+
+FPGA 資源（XC7A100T）：LUT 28,738（45.3%）、FF 19,019（15.0%）、Block RAM 57（42.2%）、DSP 157（65.4%），100 MHz 時序餘裕 0.89 ns。
+
+開機、燒錄、校正與安全關閉的完整步驟見 [docs/boot_manual.pdf](docs/boot_manual.pdf)（原始檔 `docs/boot_manual.tex`）。
 
 ## 原理
 
@@ -37,14 +62,17 @@ FPGA 統計每個物體的輪廓面積 N（每一列最左到最右的寬度總�
 - **不對稱度** `a = (|左上切角−右下切角| + |右上切角−左下切角|) / (W+H)`：
   方形、長方形、圓形都是中心對稱，a = 0；三角形在任何角度 a ≥ 0.33
 
-| 形狀 | 判斷條件（依序） | 輸出 |
+| 形狀 | 判斷條件（由上往下，先符合的先用） | 輸出 |
 |---|---|---|
-| 三角形 | a ≥ 0.15 且 f ≥ 0.35 | `T` |
+| 沒偵測到 | — | `-` |
+| 太小 | 外框邊長 < 12 px | `?` |
+| 三角形 | f ≥ 0.35，且 a ≥ 0.30 或（a ≥ 0.15 且 f + o < 1.25） | `T` |
 | 正方形 / 長方形（正放） | g ≥ 0.82 且 f ≥ 0.65（長寬比 > 1.4 為長方形） | `S` / `R` |
+| 正方形 / 長方形（看到側面） | f ≥ 0.86（方塊加上側面變成六角形） | `S` / `R` |
 | 圓形 | o ≥ 0.88 且 f ≥ 0.70 | `C` |
 | 正方形 / 長方形（斜放） | f + o ≥ 1.22 | `S` / `R` |
-| 其他 / 太小 | 其餘情況，或外框邊長 < 12 px | `?` |
-| 沒偵測到 | — | `-` |
+| 三角形 | f ≥ 0.35 | `T` |
+| 其他 | 其餘情況 | `?` |
 
 ## 處理流程
 
@@ -56,40 +84,49 @@ OV5640 ──DVP──> cam_capture ──RGB565──> color_detect ─┬─ �
    │                                                              │ (跨到 100 MHz 域)
    │                                    shape_classify ◄──────────┤
    │                                    distance_multi ◄──────────┘
-   │                                              └──> report ──UART──> PC
-   └── SCCB 初始化 (ov5640_ctrl)        snapshot_buf (160x120 快照) ──┘
+   │                                          ├──> report ──UART──> PC
+   │                                          └──> ovl_prep (標籤文字)
+   │                                                    │
+   │       hdmi_fb (320x240 畫面緩衝) ──> hdmi_out (外框 + 中文標籤) ──> tmds_enc ──> PMOD-HDMI
+   └── SCCB 初始化 (ov5640_ctrl)        snapshot_buf (160x120 快照) ──> report
 ```
 
 | 檔案 | 功能 |
 |---|---|
 | `rtl/top.v` | 頂層、按鍵/指令、跨時脈域、FPS/PCLK 量測、LED |
-| `rtl/clk_gen.v` | MMCM：100 MHz 系統時脈 + 24 MHz XCLK |
+| `rtl/clk_gen.v` | MMCM：100 MHz 系統時脈 + 24 MHz XCLK；HDMI 25 MHz 像素 / 125 MHz 序列時脈 |
 | `rtl/sccb_master.v` | SCCB（I²C）讀寫，16-bit 暫存器位址 |
 | `rtl/ov5640_ctrl.v` | 上電時序、讀晶片 ID、寫入暫存器表 |
 | `rtl/ov5640_regs.vh` | OV5640 暫存器表（RGB565 640x480）**由 `tools/gen_tables.py` 產生** |
 | `rtl/cam_capture.v` | DVP → 像素串流，自動偵測 VSYNC 極性 |
 | `rtl/color_detect.v` | 四色同時分割（紅/綠/藍/黃），接四個追蹤器 |
 | `rtl/blob_tracker.v` | 單色雜點濾波 + 每色 3 個物體槽：外框、像素數、輪廓面積、八角形面積、切角不對稱度 |
-| `rtl/shape_classify.v` | 判斷形狀（不受旋轉影響），並估計邊長給測距用 |
+| `rtl/shape_classify.v` | 判斷形狀（不受旋轉影響），估計邊長給測距用，含立體側面補償 |
 | `rtl/distance_multi.v` | 四色平滑 + 除法器求距離、校正 |
 | `rtl/snapshot_buf.v` | 160x120 快照緩衝 |
 | `rtl/report.v`, `rtl/report_tpl.vh` | UART 文字輸出 / 影像傾印 |
 | `rtl/uart.v` | UART TX/RX、按鍵去彈跳 |
+| `rtl/hdmi_fb.v` | 320x240 RGB565 畫面緩衝（BRAM） |
+| `rtl/ovl_prep.v` | 準備每個物體的外框與 16 格標籤文字，送到像素時脈域 |
+| `rtl/hdmi_out.v`, `rtl/tmds_enc.v` | 640x480 @ 60 Hz 時序、外框與文字疊加、TMDS 編碼與序列輸出 |
+| `rtl/cjk_font.vh` | 標籤用的中文 16x16 字型 **由 `tools/gen_cjk_font.py` 產生** |
 | `constraints/arty_a7_100t.xdc` | 腳位與時序約束 |
-| `sim/tb_pipeline.v` | 測試平台（紅方、紅長方、綠圓、藍三角、破洞方塊、圓角方塊、斜放 20 度的黃方） |
+| `sim/tb_pipeline.v` | 測試平台（紅方、紅長方、綠圓、藍三角、破洞方塊、圓角方塊、斜放 20 度的黃方、側面補償） |
+| `sim/tb_hdmi.v` | HDMI 測試平台：TMDS 解碼重建畫面，檢查外框與標籤 |
+| `sim/tb_report.v` | UART 報告文字測試平台 |
+| `sim/xilinx_stubs.v` | 給 Icarus 用的 MMCM / BUFG / ODDR 簡化模型 |
 | `tools/dist_viewer.py` | PC 端檢視/校正工具 |
+| `scripts/build.tcl`, `scripts/program.tcl` | 批次建置 / 燒錄 |
+| `bitstream/arty_ov5640_distance.bit` | 已編好的 bitstream，可直接燒錄 |
+| `docs/boot_manual.tex`, `docs/boot_manual.pdf` | Windows 開機手冊 |
 
 ## 接線
 
-PMOD-CAMERA v1.0（MUSE LAB，鏡頭 DC-5M21-5640-B03）插在 **JC + JD**，PMOD-HDMI v1.1（MUSE LAB）插在 **JB**，HDMI 線接螢幕。畫面上每個物體一個框，標籤為中文，例如「紅_正方形_距離29.2cm」。
+PMOD-CAMERA v1.0（MUSE LAB，鏡頭 DC-5M21-5640-B03）插在 **JC + JD**，PMOD-HDMI v1.1（MUSE LAB）插在 **JB**，HDMI 線接螢幕。
+**插拔模組前一定要先拔掉 micro-USB 斷電。**
 
-### HDMI 輸出
+### 相機
 
-- 640x480 @ 60 Hz（像素時脈 25 MHz）。畫面是相機影像（320x240 放大 2 倍）。
-- 每個偵測到的方塊會畫上對應顏色的外框，上方標籤顯示顏色、形狀與距離，例如「紅_正方形_距離34.6cm」。
-- 這片 PMOD-HDMI 的 TMDS 差動對是上下兩排同一行（JB1/JB7、JB2/JB8、JB3/JB9、JB4/JB10），
-  不是 Arty 的 FPGA 差動對，所以每條線用兩支單端腳輸出互補訊號。
-- 實測 JB1～JB4 那排是正端，已設為預設（SW0 放下）。換一片板子若沒畫面，再切 SW0（正負端對調）。
 相機板絲印（每支訊號腳有上下兩排文字）：
 
 | 插座 | 一排 | 另一排 |
@@ -105,6 +142,14 @@ PMOD-CAMERA v1.0（MUSE LAB，鏡頭 DC-5M21-5640-B03）插在 **JC + JD**，PMO
 - 此相機板沒有 RESET / PWDN 腳，初始化只靠 SCCB 軟體重置（暫存器 0x3008）。
 - JD 每支腳有 200 Ω 串聯電阻，資料線走 JD 沒問題。
 
+### HDMI 輸出
+
+- 640x480 @ 60 Hz（像素時脈 25 MHz）。畫面是相機影像（320x240 放大 2 倍）。
+- 每個偵測到的方塊會畫上對應顏色的外框，上方標籤顯示顏色、形狀與距離，例如「紅_正方形_距離34.6cm」。
+- 這片 PMOD-HDMI 的 TMDS 差動對是上下兩排同一行（JB1/JB7、JB2/JB8、JB3/JB9、JB4/JB10），
+  不是 Arty 的 FPGA 差動對，所以每條線用兩支單端腳輸出互補訊號。
+- 實測 JB1～JB4 那排是正端，已設為預設（SW0 放下）。換一片板子若沒畫面，再切 SW0（正負端對調）。
+
 ## 建置
 
 需要 Vivado（2019.1 以後皆可，免費版即支援 xc7a100t）。
@@ -113,7 +158,13 @@ PMOD-CAMERA v1.0（MUSE LAB，鏡頭 DC-5M21-5640-B03）插在 **JC + JD**，PMO
 vivado -mode batch -source scripts/build.tcl
 ```
 
-產出 `build/arty_ov5640_distance.bit`，用 Hardware Manager 下載到板子。
+產出 `build/arty_ov5640_distance.bit`，用 Hardware Manager 下載到板子，或在專案資料夾執行：
+
+```powershell
+vivado -mode batch -source scripts/program.tcl
+```
+
+不想自己編譯的話，`bitstream/arty_ov5640_distance.bit` 是已編好的版本。
 想用 GUI：在 Vivado Tcl Console 執行 `source scripts/create_project.tcl`。
 
 修改暫存器表或 UART 文字格式後要重新產生 `.vh`：
