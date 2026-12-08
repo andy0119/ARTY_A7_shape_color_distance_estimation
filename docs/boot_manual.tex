@@ -32,12 +32,12 @@
 \vspace*{2.5em}
 {\huge Arty A7 顏色形狀辨識與測距開機手冊}\\[0.8em]
 {\large OV5640 相機 + PMOD-HDMI · Windows 手動流程}\\[3em]
-{\large 2026-12-06}
+{\large 2026-12-08}
 \end{center}
 \vspace{2em}
 
 本手冊說明從燒錄 bitstream 到在 HDMI 螢幕上看到「\lbl{紅\_正方形\_距離30.1cm}」這類標籤的完整流程，
-最後附上安全關閉的步驟。這個設計是純 FPGA 硬體，不用開 Linux，也不用網路線。
+最後附上安全關閉的步驟。
 請照順序操作，每一步都附有畫面上應該看到的文字，可以對照確認有沒有走對。
 
 \begin{center}
@@ -108,7 +108,7 @@ MobaXterm：\menu{Session}\arr\menu{Serial}\arr Serial port 選 \textbf{USB Seri
 Advanced 裡的 Flow control 設 None。
 
 \begin{note}
-\textbf{速度一定要是 921600}，不是人臉辨識用的 115200。填錯的話只會看到亂碼。
+\textbf{速度一定要是 921600}。填錯的話只會看到亂碼。
 \end{note}
 
 \subsection*{3. 用 Vivado 燒錄 bitstream}
@@ -243,23 +243,7 @@ Arty 只靠這條 USB 供電，拔掉後板子上的燈全部熄滅，就是關�
 \subsection*{快速版}
 關 PuTTY → 關 Vivado（或 Close Server）→ 拔 micro-USB → 燈全熄 → （要收的話）再拔攝影機和 HDMI 模組。
 
-\section*{參考數字}
-
-2026-12-05 在同一塊板子上實測（2 cm 方塊，相機從上往下拍，未校正）：
-
-\begin{center}
-\begin{tabular}{lll}
-\toprule
-物體 & 判斷結果 & 量到的距離 \\
-\midrule
-紅色長方形 & 長方形 & 38.5 cm \\
-紅色圓形 & 圓形 & 41.8 cm \\
-黃色正方形 & 正方形 & 36.4 cm \\
-藍色正方形 ×2 & 正方形 & 38.1 / 39.0 cm \\
-綠色正方形（斜放） & 正方形 & 37.1 cm \\
-\bottomrule
-\end{tabular}
-\end{center}
+\section*{規格}
 
 \begin{itemize}
 \item 影像 640×480、每秒 15 張，相機像素時脈約 28 MHz。
@@ -302,7 +286,5 @@ bitstream 只燒在 SRAM，斷電就會消失，校正值也會重設。從第 2
 \bottomrule
 \end{tabularx}
 \end{center}
-
-本手冊根據專案 README 與 2026-12-05 實際上板測試整理，並加上實際操作時遇到的問題。
 
 \end{document}
