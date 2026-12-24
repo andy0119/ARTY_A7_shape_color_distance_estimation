@@ -3,7 +3,7 @@
 // Arty A7-100T + OV5640 (DVP, Pmod) 彩色方塊辨識 + 單眼測距
 //
 //  相機 -> RGB565 640x480 -> 紅/綠/藍/黃 四色同時分割 -> 每色最多 3 個物體 (連通區域)，各自外框
-//       -> 形狀 (方 S / 長方 R / 圓 C / 三角 T) + 距離 D = K / w (含立體側面補償)
+//       -> 形狀 (方 S / 長方 R / 圓 C / 三角 T) + 距離 D = K / (w - e) (含立體側面補償)
 //  結果: HDMI 即時畫面 + 中文標籤、UART 921600 文字輸出、LED 指示、快照影像 (160x120) 傾印到 PC
 //
 //  HDMI (PMOD-HDMI 插 JB): 640x480 即時畫面 + 四色外框 + 形狀/距離標籤
@@ -13,7 +13,7 @@
 //  SW[3]   快照 / HDMI 畫面中把偵測到的像素標成洋紅色
 //  BTN0 快照   BTN1 校正 (任一方塊放在 CAL_DIST_MM 處，取畫面中最大的)
 //  BTN2 重新初始化相機   BTN3 顯示資訊
-//  UART 指令: s 快照, c 校正, r 重新初始化, i 資訊, t/T 門檻 -/+8, m/M 色差 -/+8
+//  UART 指令: s 快照, c 校正, C 第二點校正 (2 * CAL_DIST_MM 處), r 重新初始化, i 資訊, t/T 門檻 -/+8, m/M 色差 -/+8
 //  LED0..3 = 偵測到 紅 / 綠 / 藍 / 黃 方塊 (任一個)
 //  RGB LD0: 藍 = 初始化中, 綠 = 相機 OK, 紅 = SCCB 錯誤或晶片 ID 不符
 // ===========================================================================
@@ -23,6 +23,7 @@ module top #(
     parameter integer CAL_DIST_MM  = 300,
     parameter integer OBJ_WIDTH_MM = 20,      // 方塊寬 2 cm (校正後以實測為準)
     parameter integer FOCAL_PX     = 690,       // 實測校正 (2026-12-06): 2 cm 方塊在 30 cm、補償側面後約 46 px -> K = 13800
+    parameter integer EDGE_OFS_X100 = 0,        // 邊緣偏差 e (1/100 像素)，可填入 INFO 的 OFS 值
     parameter integer STAT_EVERY   = 3,
     parameter [7:0]   TH_INIT      = 8'd96,
     parameter [7:0]   MARGIN_INIT  = 8'd24      // TH = 最低飽和度 (/256)，MG = 最低彩度 (max-min)
@@ -125,6 +126,7 @@ module top #(
 
     wire cmd_snap  = bp[0] | (rx_v && rx_d == "s");
     wire cmd_cal   = bp[1] | (rx_v && rx_d == "c");
+    wire cmd_cal2  = rx_v && rx_d == "C";
     wire cmd_reinit= bp[2] | (rx_v && rx_d == "r");
     wire cmd_info  = bp[3] | (rx_v && rx_d == "i");
 
@@ -247,7 +249,7 @@ module top #(
 
     // 每色外框寬高 / 中心 / 形狀 (都打一級暫存器，切短時序路徑)
     reg  [NOBJ*11-1:0] o_w, o_h, o_cx, o_cy;
-    wire [NOBJ*11-1:0] o_meas;
+    wire [NOBJ*15-1:0] o_meas;          // 邊長 (像素 * 16)
     wire [NOBJ*8-1:0]  o_shape;
     wire [NOBJ*28-1:0] o_dbg;
     genvar c;
@@ -263,10 +265,10 @@ module top #(
                 o_cx[c*11 +: 11] <= o_valid[c] ? sx[11:1] : 11'd0;
                 o_cy[c*11 +: 11] <= o_valid[c] ? sy[11:1] : 11'd0;
             end
-            wire [10:0] sz;
+            wire [14:0] sz;
             wire [27:0] dbg;
             assign o_dbg[c*28 +: 28] = dbg;
-            assign o_meas[c*11 +: 11] = sz;
+            assign o_meas[c*15 +: 15] = sz;
             shape_classify u_shape (
                 .clk(clk), .valid(o_valid[c]), .w(o_w[c*11 +: 11]), .h(o_h[c*11 +: 11]),
                 .cnt(o_hull[c*20 +: 20]), .diag(o_diag[c*13 +: 13]), .oct(o_oct[c*20 +: 20]), .asym(o_asym[c*12 +: 12]),
@@ -280,11 +282,13 @@ module top #(
     wire [NOBJ-1:0]    dist_valid;
     wire               dist_upd;
     wire [31:0]        k_fx;
+    wire signed [20:0] e_ofs;           // 邊緣偏差 (像素 * 256)
 
-    distance_multi #(.N(NOBJ), .CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX)) u_dist (
+    distance_multi #(.N(NOBJ), .CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX),
+                     .EDGE_OFS_X100(EDGE_OFS_X100)) u_dist (
         .clk(clk), .rst(rst), .new_res(res_go), .valid(o_valid),
-        .meas_px(o_meas), .calibrate(cmd_cal),
-        .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .upd(dist_upd));
+        .meas_px(o_meas), .calibrate(cmd_cal), .calibrate2(cmd_cal2),
+        .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dist_upd));
 
     // ------------------------------------------------------------------ 量測統計: FPS / PCLK
     localparam integer ONE_MS = SYS_HZ / 1000;
@@ -342,7 +346,7 @@ module top #(
     // 欄位編號與 tools/gen_tables.py 的樣板對應
     //   物體 o 佔 7 欄 (起點 o*7): 距離 寬 高 中心X 中心Y 像素數 形狀字元
     //   84 起為系統資訊
-    localparam integer NF = NOBJ * 7 + 12;
+    localparam integer NF = NOBJ * 7 + 14;
     wire [NOBJ*7*20-1:0] obj_fields;
     generate
         for (c = 0; c < NOBJ; c = c + 1) begin : g_fld
@@ -354,12 +358,21 @@ module top #(
             assign obj_fields[(c*7+3)*20 +: 20] = sw[1] ? {13'd0, db[20:14]} : {9'd0, o_cx[c*11 +: 11]};
             assign obj_fields[(c*7+4)*20 +: 20] = sw[1] ? {13'd0, db[27:21]} : {9'd0, o_cy[c*11 +: 11]};
             assign obj_fields[(c*7+5)*20 +: 20] = !o_valid[c] ? 20'd0 :
-                                                  sw[1] ? {9'd0, o_meas[c*11 +: 11]} : o_cnt[c*20 +: 20];
+                                                  sw[1] ? {9'd0, o_meas[c*15+4 +: 11]} : o_cnt[c*20 +: 20];
             assign obj_fields[(c*7+6)*20 +: 20] = {12'd0, o_shape[c*8 +: 8]};
         end
     endgenerate
 
+    // 邊緣偏差印成 正負號 + 1/100 像素
+    reg [19:0] ofs_abs, ofs_x100;
+    always @(posedge clk) begin
+        ofs_abs  <= e_ofs[20] ? -e_ofs : e_ofs;
+        ofs_x100 <= (ofs_abs * 5'd25 + 25'd32) >> 6;
+    end
+
     wire [NF*20-1:0] fields = {
+        ofs_x100,                           // 97
+        {12'd0, e_ofs[20] ? "-" : "+"},      // 96
         {12'd0, id_tries},                  // 95
         {19'd0, map_sel},                   // 94
         {19'd0, init_done},                 // 93

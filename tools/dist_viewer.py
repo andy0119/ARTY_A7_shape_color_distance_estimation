@@ -13,7 +13,7 @@ FPGA 每色輸出一行，每色最多三個物體 (相連的同色像素算一�
   形狀: S 正方形  R 長方形  C 圓形  T 三角形  ? 無法判斷  - 沒偵測到
 
 視窗中按鍵 (會直接轉送給 FPGA):
-  s 快照   c 校正 (任一方塊放在 30 cm 處)   r 重新初始化相機   i 資訊
+  s 快照   c 校正 (任一方塊放在 30 cm 處)   C 第二點校正 (同一方塊放在 60 cm 處)   r 重新初始化相機   i 資訊
   t / T  顏色門檻 -/+8      m / M  色差 -/+8      q 離開
 """
 import argparse
@@ -130,7 +130,7 @@ def run_gui(link, auto):
     def on_key(ev):
         if ev.key == "q":
             plt.close(fig)
-        elif ev.key and len(ev.key) == 1 and ev.key in "scritTmM":
+        elif ev.key and len(ev.key) == 1 and ev.key in "scCritTmM":
             link.send(ev.key)
 
     fig.canvas.mpl_connect("key_press_event", on_key)

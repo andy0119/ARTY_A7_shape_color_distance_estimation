@@ -23,6 +23,7 @@
 //   邊長估計 (不受旋轉影響，用輪廓面積 N 開根號):
 //     正方形 sqrt(N')       圓形 (直徑) sqrt(N')*1.128    三角形 (正三角形邊長) sqrt(N')*1.520
 //     長方形、無法判斷: 外框短邊 (同樣做側面補償)
+//   輸出帶 4 bit 小數 (1/16 像素): 遠處的方塊只有二十幾個像素，取整數會差到 4%
 //
 //   立體側面補償 (comp = 1):
 //     方塊有高度 (邊長 = 高)，離畫面中心 (dx, dy) 像素時，相機會斜斜看到側面，
@@ -60,7 +61,7 @@ module shape_classify #(
     input  wire [10:0] cy,
     input  wire        comp,           // 1 = 立體側面補償
     output reg  [7:0]  shape,          // ASCII
-    output reg  [10:0] size,           // 邊長 (像素)
+    output reg  [14:0] size,           // 邊長 (像素 * 16)
     output reg  [27:0] dbg             // 除錯: {a, g, o, f} 百分比
 );
     // ---- 前置暫存器
@@ -93,7 +94,7 @@ module shape_classify #(
     reg  [12:0] hc_d0, mc_d0;          // f + |dx| + |dy|、f + |dx| (或 |dy|)
     always @(posedge clk) begin
         hc_n0 <= cnt * F_PX;
-        mc_n0 <= mn * F_PX;
+        mc_n0 <= mn * F_PX * 16;             // 商帶 4 bit 小數
         hc_d0 <= comp ? F_PX + {2'b0, adx} + {2'b0, ady} : F_PX;
         mc_d0 <= !comp ? F_PX : (w < h) ? F_PX + {2'b0, adx} : F_PX + {2'b0, ady};
     end
@@ -105,9 +106,9 @@ module shape_classify #(
     reg  [12:0] dg;
     reg  [11:0] da;
     reg  [6:0]  qf, qo, qg, qa;           // 百分比 (上限 127)
-    reg  [19:0] sq_n;                  // 開根號
-    reg  [19:0] sq_r;
-    reg  [19:0] sq_b;
+    reg  [27:0] sq_n;                  // 開根號: sqrt(N' * 256) = sqrt(N') * 16
+    reg  [27:0] sq_r;
+    reg  [27:0] sq_b;
     reg  [10:0] mn_l;
     reg         rect_l, tiny_l, v_l;
     reg  [7:0]  shp;
@@ -122,9 +123,9 @@ module shape_classify #(
     wire [27:0] dn_s = {6'd0, dn} << di;
     wire [27:0] dg_s = {15'd0, dg} << di;
     wire [27:0] da_s = {16'd0, da} << di;
-    wire [20:0] sq_t = {1'b0, sq_r} + {1'b0, sq_b};
+    wire [28:0] sq_t = {1'b0, sq_r} + {1'b0, sq_b};
     wire [7:0]  fo   = {1'b0, qf} + {1'b0, qo};
-    reg  [19:0] szm;
+    reg  [23:0] szm;
 
     always @(posedge clk) begin
         st <= st + 6'd1;
@@ -147,17 +148,17 @@ module shape_classify #(
                 if ({13'd0, mc_n} >= mc_s) begin mc_n <= mc_n - mc_s[31:0]; mc_q[ci] <= 1'b1; end
             end
             if (st == 6'd21) begin
-                sq_n <= hc_q; sq_r <= 20'd0; sq_b <= 20'h40000;
+                sq_n <= {hc_q, 8'd0}; sq_r <= 28'd0; sq_b <= 28'h4000000;
             end
-            if (st >= 6'd22 && st <= 6'd31) begin
+            if (st >= 6'd22 && st <= 6'd35) begin
                 if ({1'b0, sq_n} >= sq_t) begin
-                    sq_n <= sq_n - sq_t[19:0];
+                    sq_n <= sq_n - sq_t[27:0];
                     sq_r <= (sq_r >> 1) + sq_b;
                 end else
                     sq_r <= sq_r >> 1;
                 sq_b <= sq_b >> 2;
             end
-            if (st == 6'd32) begin
+            if (st == 6'd36) begin
                 if (!v_l)                                  shp <= "-";
                 else if (tiny_l)                           shp <= "?";
                 else if (qf >= TH_TRI && (qa >= TH_ASYM_H || (qa >= TH_ASYM && fo < TH_TRI_FO)))
@@ -169,19 +170,19 @@ module shape_classify #(
                 else if (qf >= TH_TRI)                     shp <= "T";
                 else                                       shp <= "?";
             end
-            if (st == 6'd33) begin
+            if (st == 6'd37) begin
                 case (shp)
-                    "S": szm <= {sq_r[10:0], 8'd0};
-                    "C": szm <= sq_r[10:0] * 9'd289;     // x 1.128
-                    "T": szm <= sq_r[10:0] * 9'd389;     // x 1.520
-                    "-": szm <= 20'd0;
-                    default: szm <= {mc_q[10:0], 8'd0};   // 長方形、無法判斷: 短邊 (已補償)
+                    "S": szm <= {1'b0, sq_r[14:0], 8'd0};
+                    "C": szm <= sq_r[14:0] * 9'd289;     // x 1.128
+                    "T": szm <= sq_r[14:0] * 9'd389;     // x 1.520
+                    "-": szm <= 24'd0;
+                    default: szm <= {1'b0, mc_q[14:0], 8'd0};   // 長方形、無法判斷: 短邊 (已補償)
                 endcase
             end
-            if (st == 6'd34) begin
+            if (st == 6'd38) begin
                 shape <= shp;
                 dbg   <= {qa, qg, qo, qf};
-                size  <= szm[18:8] + {10'd0, szm[7]};   // 四捨五入
+                size  <= szm[22:8] + {14'd0, szm[7]};   // 四捨五入
             end
         end
     end

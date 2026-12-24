@@ -45,6 +45,7 @@ module tb_pipeline;
     wire [10:0] w [0:NO-1];
     wire [10:0] h [0:NO-1];
     wire [7:0]  shape [0:NO-1];
+    wire [14:0] size_fx [0:NO-1];          // 像素 * 16
     wire [10:0] size  [0:NO-1];
     genvar c;
     generate
@@ -53,29 +54,31 @@ module tb_pipeline;
             assign h[c] = r_valid[c] ? ymax[c*11 +: 11] - ymin[c*11 +: 11] + 11'd1 : 11'd0;
             shape_classify u_s (.clk(clk), .valid(r_valid[c]), .w(w[c]), .h(h[c]), .cnt(hull[c*20 +: 20]), .diag(diag[c*13 +: 13]),
                                 .oct(oct[c*20 +: 20]), .asym(asym[c*12 +: 12]),
-                                .cx(11'd320), .cy(11'd240), .comp(1'b0), .shape(shape[c]), .size(size[c]));
+                                .cx(11'd320), .cy(11'd240), .comp(1'b0), .shape(shape[c]), .size(size_fx[c]));
+            assign size[c] = (size_fx[c] + 15'd8) >> 4;
         end
     endgenerate
 
     // 立體側面補償: 用實際外框中心，comp = 1 (紅方 o=0、紅長方 o=1)
     wire [7:0]  shp_c0, shp_c1;
-    wire [10:0] sz_c0, sz_c1;
+    wire [14:0] szf_c0, szf_c1;
+    wire [10:0] sz_c0 = (szf_c0 + 15'd8) >> 4, sz_c1 = (szf_c1 + 15'd8) >> 4;
     shape_classify u_c0 (.clk(clk), .valid(r_valid[0]), .w(w[0]), .h(h[0]), .cnt(hull[0*20 +: 20]),
         .diag(diag[0*13 +: 13]), .oct(oct[0*20 +: 20]), .asym(asym[0*12 +: 12]),
         .cx((xmin[0*11 +: 11] + xmax[0*11 +: 11]) >> 1), .cy((ymin[0*11 +: 11] + ymax[0*11 +: 11]) >> 1),
-        .comp(1'b1), .shape(shp_c0), .size(sz_c0));
+        .comp(1'b1), .shape(shp_c0), .size(szf_c0));
     shape_classify u_c1 (.clk(clk), .valid(r_valid[1]), .w(w[1]), .h(h[1]), .cnt(hull[1*20 +: 20]),
         .diag(diag[1*13 +: 13]), .oct(oct[1*20 +: 20]), .asym(asym[1*12 +: 12]),
         .cx((xmin[1*11 +: 11] + xmax[1*11 +: 11]) >> 1), .cy((ymin[1*11 +: 11] + ymax[1*11 +: 11]) >> 1),
-        .comp(1'b1), .shape(shp_c1), .size(sz_c1));
+        .comp(1'b1), .shape(shp_c1), .size(szf_c1));
 
     // 測距
     reg        new_res = 0, cal = 0;
-    reg [NO*11-1:0] meas = 0;
+    reg [NO*15-1:0] meas = 0;
     wire [NO*20-1:0] dist; wire [NO-1:0] dvalid; wire upd; wire [31:0] kfx;
     distance_multi #(.N(NO), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(50), .FOCAL_PX(554)) u_dist (
-        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .calibrate(cal),
-        .dist_mm(dist), .dist_valid(dvalid), .k_fx(kfx), .upd(upd));
+        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .calibrate(cal), .calibrate2(1'b0),
+        .dist_mm(dist), .dist_valid(dvalid), .k_fx(kfx), .ofs(), .upd(upd));
 
     // ---- 影像產生 ----
     function [15:0] pixel(input integer x, input integer y);
@@ -125,7 +128,7 @@ module tb_pipeline;
         end
     endtask
 
-    integer errors = 0;
+    integer errors = 0, i;
     task check(input [255:0] name, input integer got, input integer exp);
         begin
             if (got !== exp) begin
@@ -242,7 +245,7 @@ module tb_pipeline;
         check_c("R2 shape comp", shp_c1, "R");
 
         $display("---- distance (default K) ----");
-        meas = {w[11], w[10], w[9], w[8], w[7], w[6], w[5], w[4], w[3], w[2], w[1], w[0]};
+        for (i = 0; i < NO; i = i + 1) meas[i*15 +: 15] = {w[i], 4'd0};
         run_dist;
         check("R dist", dist[0*20 +: 20], 346);
         check("R2 dist", dist[1*20 +: 20], 346);
@@ -254,7 +257,7 @@ module tb_pipeline;
         $display("---- calibrate on largest (red w=80 @ 300 mm), then red w=40 ----");
         @(posedge clk) cal = 1;
         @(posedge clk) cal = 0;
-        meas = {w[11], w[10], w[9], w[8], w[7], w[6], w[5], w[4], w[3], w[2], w[1], 11'd40};
+        meas[0 +: 15] = {11'd40, 4'd0};
         repeat (40) run_dist;
         check("R dist after cal", dist[0*20 +: 20], 600);
         check("G dist after cal", dist[3*20 +: 20], 303);   // 384000 / (79*16) = 303.8
