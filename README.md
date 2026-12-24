@@ -7,7 +7,7 @@
 |---|---|
 | <img src="docs/images/hardware.jpg" width="300"> | <img src="docs/images/hdmi_result.jpg" width="520"> |
 
-更詳細的圖文步驟見 [docs/boot_manual.pdf](docs/boot_manual.pdf)。
+更詳細的圖文步驟見 [docs/boot_manual.pdf](docs/boot_manual.pdf)（要修改請編輯同資料夾的 `boot_manual.docx`，再另存成 PDF）。
 
 ## 1. 準備
 
@@ -15,7 +15,7 @@
 |---|---|
 | Arty A7-100T | FPGA 開發板 |
 | PMOD-CAMERA v1.0（OV5640） | 插 **JC + JD** |
-| PMOD-HDMI v1.1 | 插 **JB**，HDMI 線接螢幕 |
+| PMOD-HDMI v1.0 | 插 **JB**，HDMI 線接螢幕 |
 | micro-USB 線 | 供電、燒錄、序列埠 |
 | 電腦 | 裝好 Vivado（燒錄用）與序列埠程式（PuTTY 等） |
 | 方塊 | 2 cm，紅 / 綠 / 藍 / 黃，每種顏色最多顯示 3 個（取最大的 3 個） |
@@ -45,7 +45,7 @@
    == Arty A7 + OV5640 color block distance meter ==
    INFO F=0640x0480 FPS=015 PCLK=28000kHz K=013800 TH=096 MG=024 INIT=1 ID=5640 ERR=000 MAP=0 TRY=001 OFS=+0000
    ```
-   看到 `ID=5640`、`ERR=000`、`FPS` 不為 0，且 HDMI 有畫面，就是正常。
+   看到 `ID=5640`、`ERR=000`、`FPS` 不為 0，且 HDMI 有畫面，就是正常。最後沒有 `OFS=` 表示燒到的是舊版，沒有第二點校正。
 
 > 板子斷電後設定會消失，每次開機都要重新燒錄。不想每次燒的話，可以寫進板上的 Flash（會覆蓋 Flash 原本的內容，JP1 要插著才會從 Flash 開機）：
 >
@@ -53,13 +53,13 @@
 > vivado -mode batch -source scripts/program_flash.tcl
 > ```
 >
-> Arty A7 各版本的 Flash 不同，出現型號錯誤時，請看 `scripts/program_flash.tcl` 開頭的說明。
+> 預設的 Flash 型號是 S25FL128S。Arty A7 各版本用的不同，出現型號錯誤時，請看 `scripts/program_flash.tcl` 開頭的說明。
 
 ## 4. 量測
 
 1. 把方塊**正面朝向鏡頭**放在畫面中（在畫面內轉任何角度都可以）。
 2. HDMI 畫面上每個方塊會出現同顏色的外框，上方標籤顯示「顏色_形狀_距離」。
-3. 板上 LED0～LED3 分別在偵測到紅 / 綠 / 藍 / 黃時亮起。
+3. 板上標示 LD4～LD7 的四顆燈，分別在偵測到紅 / 綠 / 藍 / 黃時亮起。
 4. RGB 燈 LD0：藍 = 初始化中，綠 = 相機正常，紅 = 讀不到相機、相機設定失敗，或超過 1 秒沒有影像。
 
 可以量的距離大約到 **80 cm**，再遠方塊會小於 300 像素，被當成雜點濾掉。長方形以**短邊** 2 cm 計算距離。
@@ -111,8 +111,8 @@
 每 3 個影格輸出一次，每種顏色一行、每行三個物體（另外每秒輸出一行 `INFO`）：
 
 ```
-R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=00346 ... | R3:- ...
-G1:C D=00350 W=079 H=079 X=450 Y=140 N=005013 | G2:- ... | G3:- ...
+R1:S D=00300 W=046 H=046 X=320 Y=240 N=002116 | R2:- ... | R3:- ...
+G1:C D=00300 W=046 H=046 X=450 Y=240 N=001662 | G2:- ... | G3:- ...
 ```
 
 | 欄位 | 意義 |
