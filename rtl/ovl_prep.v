@@ -19,6 +19,7 @@ module ovl_prep #(
 )(
     input  wire           clk,
     input  wire           rst,
+    input  wire           hold,         // 1 = 資料還在更新，先不要送
     input  wire [NOBJ-1:0]    valid,
     input  wire [NOBJ*11-1:0] xmin, xmax, ymin, ymax,
     input  wire [NOBJ*8-1:0]  shape,
@@ -126,10 +127,11 @@ module ovl_prep #(
             tick <= tick + 16'd1;
             if (wait_ack) begin
                 if (ack_s[2] == ov_tgl) wait_ack <= 1'b0;
-            end else if (tick == 16'd0) begin
+            end else if (tick[15] && !hold) begin
                 ov       <= ov_w;
                 ov_tgl   <= ~ov_tgl;
                 wait_ack <= 1'b1;
+                tick     <= 16'd0;
             end
         end
     end

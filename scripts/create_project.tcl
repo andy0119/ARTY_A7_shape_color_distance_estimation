@@ -11,10 +11,10 @@ add_files -norecurse [glob [file join $root rtl *.v]]
 add_files -norecurse [glob [file join $root rtl *.vh]]
 set_property file_type {Verilog Header} [get_files *.vh]
 add_files -fileset constrs_1 -norecurse [file join $root constraints arty_a7_100t.xdc]
-add_files -fileset sim_1 -norecurse [file join $root sim tb_pipeline.v]
+add_files -fileset sim_1 -norecurse [glob [file join $root sim tb_*.v]]
 
 set_property include_dirs [list [file join $root rtl]] [get_filesets sources_1]
-set_property include_dirs [list [file join $root rtl]] [get_filesets sim_1]
+set_property include_dirs [list [file join $root rtl] [file join $root sim]] [get_filesets sim_1]
 set_property top top [get_filesets sources_1]
 set_property top tb_pipeline [get_filesets sim_1]
 update_compile_order -fileset sources_1

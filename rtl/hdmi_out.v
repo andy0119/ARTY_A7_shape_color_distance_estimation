@@ -27,6 +27,7 @@ module hdmi_out #(
     input  wire             ov_tgl,        // 系統域 toggle (未同步)
     output reg              ov_ack,
     input  wire             swap,          // 非同步
+    input  wire             no_sig,        // 非同步，1 = 相機沒有影像，畫面填深藍色
     output wire [7:0]       jb
 );
     // ---------------------------------------------------------------- 時序
@@ -164,7 +165,9 @@ module hdmi_out #(
 
     reg [23:0] rgb3;
     reg        de3, hs3, vs3;
-    wire [23:0] vid = {fb_data[15:11], fb_data[15:13], fb_data[10:5], fb_data[10:9],
+    (* ASYNC_REG = "TRUE" *) reg [1:0] ns_s = 2'b00;
+    always @(posedge clk_pix) ns_s <= {ns_s[0], no_sig};
+    wire [23:0] vid = ns_s[1] ? 24'h000060 : {fb_data[15:11], fb_data[15:13], fb_data[10:5], fb_data[10:9],
                        fb_data[4:0], fb_data[4:2]};
     integer k;
     reg [23:0] pix;

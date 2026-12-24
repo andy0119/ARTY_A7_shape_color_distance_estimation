@@ -12,15 +12,17 @@ module tb_distance;
     reg  [19:0] cnt = 2116;
     wire [7:0]  shape;
     wire [14:0] size;
-    // 正放的方形: diag = 2(W+H)-4，八角形 = 外框，切角 = 0
-    shape_classify u_s (.clk(clk), .valid(1'b1), .w(w), .h(w), .cnt(cnt), .diag({w, 2'b00} - 13'd4),
-        .oct(w * w), .asym(12'd0), .cx(11'd320), .cy(11'd240), .comp(1'b0),
+    // 正放的方形: dp = dm = W+H-2，八角形 = 外框，切角 = 0
+    reg  sgo = 0; wire sdone;
+    shape_classify u_s (.clk(clk), .rst(rst), .start(sgo), .done(sdone), .valid(1'b1), .w(w), .h(w), .cnt(cnt),
+        .dp({w, 1'b0} - 12'd2), .dm({w, 1'b0} - 12'd2),
+        .oct({9'd0, w} * w), .asym(12'd0), .cx(11'd320), .cy(11'd240), .comp(1'b0),
         .shape(shape), .size(size), .dbg());
 
     wire [39:0] dist; wire [1:0] dv; wire upd; wire [31:0] k_fx; wire signed [20:0] ofs;
     distance_multi #(.N(2), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (
         .clk(clk), .rst(rst), .new_res(new_res), .valid(2'b11), .meas_px({size, size}),
-        .calibrate(cal), .calibrate2(cal2), .dist_mm(dist), .dist_valid(dv), .k_fx(k_fx), .ofs(ofs), .upd(upd));
+        .calibrate(cal), .calibrate2(cal2), .dist_mm(dist), .dist_valid(dv), .k_fx(k_fx), .ofs(ofs), .upd(upd), .idle());
 
     integer errors = 0, e, z, i, before;
     real    a;
@@ -29,7 +31,9 @@ module tb_distance;
         begin
             a = 13800.0 / z_mm + e_px;
             cnt = $rtoi(a * a + 0.5); w = $rtoi(a + 0.5);
-            repeat (200) @(posedge clk);
+            @(posedge clk) sgo <= 1;
+            @(posedge clk) sgo <= 0;
+            @(posedge sdone); @(posedge clk);
             repeat (60) begin
                 @(posedge clk) new_res <= 1;
                 @(posedge clk) new_res <= 0;

@@ -33,13 +33,13 @@ module tb_pipeline;
     wire s1_v; wire [3:0] s1_m; wire [15:0] s1_p; wire [10:0] s1_x, s1_y;
     localparam integer NO = 12;
     wire [NO-1:0] r_valid; wire r_tgl;
-    wire [NO*11-1:0] xmin, xmax, ymin, ymax; wire [NO*20-1:0] cnt; wire [NO*13-1:0] diag; wire [NO*20-1:0] hull, oct; wire [NO*12-1:0] asym;
+    wire [NO*11-1:0] xmin, xmax, ymin, ymax; wire [NO*20-1:0] cnt; wire [NO*12-1:0] dp, dm; wire [NO*20-1:0] hull, oct; wire [NO*12-1:0] asym;
     color_detect #(.NS(3), .MIN_RUN(4), .MIN_PIX(150)) u_det (
         .clk(pclk), .rst(rst), .pix_valid(pv), .pix(pd), .x(px), .y(py), .frame_sync(fsync),
         .th(8'd96), .margin(8'd32),
         .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m),
         .res_valid(r_valid), .res_xmin(xmin), .res_xmax(xmax), .res_ymin(ymin), .res_ymax(ymax),
-        .res_cnt(cnt), .res_diag(diag), .res_hull(hull), .res_oct(oct), .res_asym(asym), .res_tgl(r_tgl));
+        .res_cnt(cnt), .res_dp(dp), .res_dm(dm), .res_hull(hull), .res_oct(oct), .res_asym(asym), .res_tgl(r_tgl));
 
     // 形狀
     wire [10:0] w [0:NO-1];
@@ -47,37 +47,38 @@ module tb_pipeline;
     wire [7:0]  shape [0:NO-1];
     wire [14:0] size_fx [0:NO-1];          // 像素 * 16
     wire [10:0] size  [0:NO-1];
+    wire [NO*11-1:0] wb, hb, cxb, cyb;
+    wire [NO*8-1:0]  shp0, shp1;
+    wire [NO*15-1:0] sz0, sz1;
+    reg  shp_go = 0;
     genvar c;
     generate
         for (c = 0; c < NO; c = c + 1) begin : g
             assign w[c] = r_valid[c] ? xmax[c*11 +: 11] - xmin[c*11 +: 11] + 11'd1 : 11'd0;
             assign h[c] = r_valid[c] ? ymax[c*11 +: 11] - ymin[c*11 +: 11] + 11'd1 : 11'd0;
-            shape_classify u_s (.clk(clk), .valid(r_valid[c]), .w(w[c]), .h(h[c]), .cnt(hull[c*20 +: 20]), .diag(diag[c*13 +: 13]),
-                                .oct(oct[c*20 +: 20]), .asym(asym[c*12 +: 12]),
-                                .cx(11'd320), .cy(11'd240), .comp(1'b0), .shape(shape[c]), .size(size_fx[c]));
-            assign size[c] = (size_fx[c] + 15'd8) >> 4;
+            assign wb[c*11 +: 11] = w[c];
+            assign hb[c*11 +: 11] = h[c];
+            assign cxb[c*11 +: 11] = (xmin[c*11 +: 11] + xmax[c*11 +: 11]) >> 1;
+            assign cyb[c*11 +: 11] = (ymin[c*11 +: 11] + ymax[c*11 +: 11]) >> 1;
+            assign shape[c]   = shp0[c*8 +: 8];
+            assign size_fx[c] = sz0[c*15 +: 15];
+            assign size[c]    = (size_fx[c] + 15'd8) >> 4;
         end
     endgenerate
-
-    // 立體側面補償: 用實際外框中心，comp = 1 (紅方 o=0、紅長方 o=1)
-    wire [7:0]  shp_c0, shp_c1;
-    wire [14:0] szf_c0, szf_c1;
-    wire [10:0] sz_c0 = (szf_c0 + 15'd8) >> 4, sz_c1 = (szf_c1 + 15'd8) >> 4;
-    shape_classify u_c0 (.clk(clk), .valid(r_valid[0]), .w(w[0]), .h(h[0]), .cnt(hull[0*20 +: 20]),
-        .diag(diag[0*13 +: 13]), .oct(oct[0*20 +: 20]), .asym(asym[0*12 +: 12]),
-        .cx((xmin[0*11 +: 11] + xmax[0*11 +: 11]) >> 1), .cy((ymin[0*11 +: 11] + ymax[0*11 +: 11]) >> 1),
-        .comp(1'b1), .shape(shp_c0), .size(szf_c0));
-    shape_classify u_c1 (.clk(clk), .valid(r_valid[1]), .w(w[1]), .h(h[1]), .cnt(hull[1*20 +: 20]),
-        .diag(diag[1*13 +: 13]), .oct(oct[1*20 +: 20]), .asym(asym[1*12 +: 12]),
-        .cx((xmin[1*11 +: 11] + xmax[1*11 +: 11]) >> 1), .cy((ymin[1*11 +: 11] + ymax[1*11 +: 11]) >> 1),
-        .comp(1'b1), .shape(shp_c1), .size(szf_c1));
+    // u_s0: 平面 (comp = 0)   u_s1: 立體側面補償 (comp = 1)
+    shape_multi #(.N(NO)) u_s0 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b0), .valid(r_valid), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
+        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp0), .size(sz0), .dbg(), .busy(), .done());
+    shape_multi #(.N(NO)) u_s1 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b1), .valid(r_valid), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
+        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp1), .size(sz1), .dbg(), .busy(), .done());
+    wire [7:0]  shp_c0 = shp1[0*8 +: 8], shp_c1 = shp1[1*8 +: 8];
+    wire [10:0] sz_c0 = (sz1[0*15 +: 15] + 15'd8) >> 4, sz_c1 = (sz1[1*15 +: 15] + 15'd8) >> 4;
 
     // 測距
     reg        new_res = 0, cal = 0;
     reg [NO*15-1:0] meas = 0;
     wire [NO*20-1:0] dist; wire [NO-1:0] dvalid; wire upd; wire [31:0] kfx;
     distance_multi #(.N(NO), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(50), .FOCAL_PX(554)) u_dist (
-        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .calibrate(cal), .calibrate2(1'b0),
+        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .calibrate(cal), .calibrate2(1'b0), .idle(),
         .dist_mm(dist), .dist_valid(dvalid), .k_fx(kfx), .ofs(), .upd(upd));
 
     // ---- 影像產生 ----
@@ -169,8 +170,10 @@ module tb_pipeline;
         send_frame;                          // 第 1 影格
         send_frame;                          // 第 2 影格
         @(negedge pclk) vsync = 1;           // 第 3 個 frame_sync -> 鎖存第 2 影格
-        repeat (20) @(negedge pclk);
-        repeat (150) @(posedge clk);         // 形狀判斷 / 邊長 (循序計算，64 時脈一輪) 延遲
+        repeat (100) @(negedge pclk);        // 等四色結算完
+        @(posedge clk) shp_go = 1;
+        @(posedge clk) shp_go = 0;
+        repeat (12 * 600) @(posedge clk);    // 形狀判斷 / 邊長 (12 個物體輪流)
 
         $display("---- frame ----");
         check("frame_w", fw, 640);
@@ -215,14 +218,14 @@ module tb_pipeline;
         check("G2 valid", r_valid[4], 1);
         check("G2 xmin", xmin[4*11 +: 11], 150);  check("G2 xmax", xmax[4*11 +: 11], 209);
         $display("     G2 count = %0d (fill %0d%%), diag = %0d vs 2(W+H) = %0d",
-                 cnt[4*20 +: 20], cnt[4*20 +: 20]*100/(w[4]*h[4]), diag[4*13 +: 13], 2*(w[4]+h[4]));
+                 cnt[4*20 +: 20], cnt[4*20 +: 20]*100/(w[4]*h[4]), dp[4*12 +: 12] + dm[4*12 +: 12], 2*(w[4]+h[4]));
         check_c("G2 shape", shape[4], "S");
-        $display("     G1 circle diag = %0d vs 2(W+H) = %0d", diag[3*13 +: 13], 2*(w[3]+h[3]));
-        $display("     B1 triangle diag = %0d vs 2(W+H) = %0d", diag[6*13 +: 13], 2*(w[6]+h[6]));
+        $display("     G1 circle diag = %0d vs 2(W+H) = %0d", dp[3*12 +: 12] + dm[3*12 +: 12], 2*(w[3]+h[3]));
+        $display("     B1 triangle diag = %0d vs 2(W+H) = %0d", dp[6*12 +: 12] + dm[6*12 +: 12], 2*(w[6]+h[6]));
 
         $display("---- yellow square rotated 20 deg ----");
         check("Y valid", r_valid[9], 1);
-        $display("     Y box %0dx%0d hull = %0d oct = %0d diag = %0d", w[9], h[9], hull[9*20 +: 20], oct[9*20 +: 20], diag[9*13 +: 13]);
+        $display("     Y box %0dx%0d hull = %0d oct = %0d diag = %0d", w[9], h[9], hull[9*20 +: 20], oct[9*20 +: 20], dp[9*12 +: 12] + dm[9*12 +: 12]);
         check_c("Y shape", shape[9], "S");
         check("Y2 valid", r_valid[10], 0);
         check_c("Y2 shape", shape[10], "-");
@@ -237,11 +240,13 @@ module tb_pipeline;
         check_range("G2 size (60 rounded)", size[4], 57, 61);
 
         $display("---- cube side-face compensation (f = 690) ----");
-        // 紅方 中心 (239,139): |dx|+|dy| = 81+101 -> sqrt(6400*690/872) = 71.1
-        check_range("R size comp", sz_c0, 70, 72);
+        // 紅方 中心 (239,139)、80x80: e = (81-40, 101-40) -> 側面 v = (4.75, 7.07)
+        //   側面面積 = (7.07-4.75)*75.2 + 4.75*156.7 = 919 -> sqrt(6400-919) = 74.0
+        check_range("R size comp", sz_c0, 73, 75);
         check_c("R shape comp", shp_c0, "S");
-        // 紅長方 中心 (539,319): 短邊 h=40, |dy| = 79 -> 40*690/769 = 35.9
-        check_range("R2 size comp", sz_c1, 35, 36);
+        // 紅長方 中心 (539,319)、80x40: e = (219-40, 79-20) -> v = (10.4, 3.4)
+        //   h' = 36.6，頂面面積 / 長邊 = 35.4 (平面圖沒有真的側面，所以會比 40 小)
+        check_range("R2 size comp", sz_c1, 34, 37);
         check_c("R2 shape comp", shp_c1, "R");
 
         $display("---- distance (default K) ----");

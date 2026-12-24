@@ -18,7 +18,7 @@
 | PMOD-HDMI v1.1 | 插 **JB**，HDMI 線接螢幕 |
 | micro-USB 線 | 供電、燒錄、序列埠 |
 | 電腦 | 裝好 Vivado（燒錄用）與序列埠程式（PuTTY 等） |
-| 方塊 | 2 cm，紅 / 綠 / 藍 / 黃，每種顏色最多 3 個 |
+| 方塊 | 2 cm，紅 / 綠 / 藍 / 黃，每種顏色最多顯示 3 個（取最大的 3 個） |
 
 ## 2. 接線
 
@@ -39,6 +39,7 @@
      ```powershell
      vivado -mode batch -source scripts/program.tcl
      ```
+     有自己編譯過（`build/` 裡有 `.bit`）就會燒自己編的，否則燒 `bitstream/` 裡附的；執行時會印出用的是哪一個。
 5. 燒錄完成後序列埠會印出：
    ```
    == Arty A7 + OV5640 color block distance meter ==
@@ -46,13 +47,22 @@
    ```
    看到 `ID=5640`、`ERR=000`、`FPS` 不為 0，且 HDMI 有畫面，就是正常。
 
-> 板子斷電後設定會消失，每次開機都要重新燒錄。
+> 板子斷電後設定會消失，每次開機都要重新燒錄。不想每次燒的話，可以寫進板上的 Flash（會覆蓋 Flash 原本的內容，JP1 要插著才會從 Flash 開機）：
+>
+> ```powershell
+> vivado -mode batch -source scripts/program_flash.tcl
+> ```
+>
+> Arty A7 各版本的 Flash 不同，出現型號錯誤時，請看 `scripts/program_flash.tcl` 開頭的說明。
 
 ## 4. 量測
 
 1. 把方塊**正面朝向鏡頭**放在畫面中（在畫面內轉任何角度都可以）。
 2. HDMI 畫面上每個方塊會出現同顏色的外框，上方標籤顯示「顏色_形狀_距離」。
 3. 板上 LED0～LED3 分別在偵測到紅 / 綠 / 藍 / 黃時亮起。
+4. RGB 燈 LD0：藍 = 初始化中，綠 = 相機正常，紅 = 讀不到相機、相機設定失敗，或超過 1 秒沒有影像。
+
+可以量的距離大約到 **80 cm**，再遠方塊會小於 300 像素，被當成雜點濾掉。長方形以**短邊** 2 cm 計算距離。
 
 ### 校正（第一次使用或換了方塊大小時）
 
@@ -66,7 +76,7 @@
 
 色彩門檻會讓方塊邊緣固定多抓或少抓一點點，方塊越遠、看起來越小，這個偏差的影響越大。再校正一點就能把它扣掉：
 
-1. 先完成上面的 30 cm 校正。兩次校正都把方塊放在**畫面正中央**，而且畫面裡只留這一個方塊（中央看不到側面，不受側面補償影響）。
+1. 先完成上面的 30 cm 校正。兩次校正都把方塊放在**畫面正中央**，而且畫面裡只留這一個方塊（中央看不到側面，誤差最小）。
 2. **同一個方塊**移到離鏡頭 **60 cm** 處，等數字穩定（約 2 秒）。
 3. 在序列埠送大寫 `C`，`INFO` 的 `OFS=`（邊緣偏差，單位 1/100 像素）與 `K=` 會更新。
 
@@ -79,7 +89,7 @@
 |---|---|
 | SW0 | HDMI 正負端對調（預設放下；沒畫面時再切） |
 | SW1 | 往上 = 除錯模式（序列埠改輸出形狀特徵值） |
-| SW2 | 放下 = 立體方塊（預設）；往上 = 平的彩色紙片 |
+| SW2 | 放下 = 立體方塊（預設，相機垂直往下看，會扣掉露出來的側面）；往上 = 平的彩色紙片 |
 | SW3 | 往上 = 把判定為目標的像素塗成洋紅色（調門檻用） |
 | BTN0 / `s` | 快照（160x120 影像傳到電腦） |
 | BTN1 / `c` | 校正 |
@@ -98,7 +108,7 @@
 
 ## 6. 序列埠輸出
 
-每 3 個影格輸出一次，每種顏色一行、每行三個物體：
+每 3 個影格輸出一次，每種顏色一行、每行三個物體（另外每秒輸出一行 `INFO`）：
 
 ```
 R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=00346 ... | R3:- ...
@@ -137,7 +147,7 @@ python tools/dist_viewer.py COMX --auto
 | 狀況 | 處理方式 |
 |---|---|
 | `ID=FFFF` 且 `TRY` 一直增加 | 相機沒插好：斷電後重新插緊 JC + JD |
-| `PCLK=0` 或 `FPS=000` | 相機沒有輸出影像：按 BTN2 重新初始化，不行就斷電重插 |
+| HDMI 影像變成整片深藍色、LD0 亮紅燈，或 `PCLK=0`、`FPS=000` | 相機沒有輸出影像：按 BTN2 重新初始化，不行就斷電重插 |
 | HDMI 沒畫面 | 確認模組插在 JB、螢幕輸入源正確，再切 SW0 試試 |
 | 序列埠沒有文字 | 確認 COM 號碼與鮑率 921600；按 BTN3 印出 INFO |
 | 方塊抓不到或抓不完整 | 依「調整顏色門檻」降低門檻；避免強光反射 |
@@ -154,4 +164,26 @@ python tools/dist_viewer.py COMX --auto
 vivado -mode batch -source scripts/build.tcl
 ```
 
-產出 `build/arty_ov5640_distance.bit`。想用 GUI 的話，在 Vivado Tcl Console 執行 `source scripts/create_project.tcl`。
+產出 `build/arty_ov5640_distance.bit`；時序沒過會直接報錯，不產生 `.bit`。專案請放在短一點的路徑（例如桌面），路徑太長 Vivado 會失敗。想用 GUI 的話，在 Vivado Tcl Console 執行 `source scripts/create_project.tcl`。
+
+### 模擬（選用）
+
+`sim/tb_*.v` 都會自動判定並印出 `PASS`。用 Vivado 內建的模擬器執行，例如 `tb_shape`：
+
+```powershell
+xvlog -i rtl -i sim (Get-ChildItem rtl/*.v).FullName sim/xilinx_stubs.v sim/tb_shape.v
+```
+```powershell
+xelab tb_shape -s tb_shape
+```
+```powershell
+xsim tb_shape -R
+```
+
+| 測試 | 內容 |
+|---|---|
+| `tb_top` | 整顆設計：相機腳位 → 辨識 → 校正指令 → 斷線處理 |
+| `tb_shape` | 各種形狀、旋轉角度、距離、位置（資料由 `tools/gen_shape_vectors.py` 產生） |
+| `tb_tracker` | 雜物過多、斜放相鄰、貼邊的物體，以及顏色範圍 |
+| `tb_distance` | 15～70 cm 測距與兩點校正 |
+| `tb_pipeline` / `tb_hdmi` / `tb_report` | 影像擷取到距離 / HDMI 輸出 / 序列埠文字 |

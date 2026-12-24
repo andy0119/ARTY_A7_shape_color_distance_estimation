@@ -35,7 +35,8 @@ module distance_multi #(
     output reg  [N-1:0]   dist_valid,
     output reg  [31:0]    k_fx,
     output reg  signed [20:0] ofs,      // e (像素 * 256)
-    output reg            upd           // 全部算完 (單一週期脈波)
+    output reg            upd,          // 全部算完 (單一週期脈波)
+    output wire           idle
 );
     localparam [31:0] K_DEFAULT_FX = OBJ_WIDTH_MM * FOCAL_PX * 16;
     localparam signed [20:0] OFS_DEFAULT = EDGE_OFS_X100 * 256 / 100;
@@ -51,6 +52,8 @@ module distance_multi #(
     reg  [31:0] num, quo;
     reg  [20:0] rem;
     reg  [19:0] den;
+
+    assign idle = (st == S_IDLE) && !new_res;
 
     // S_SEL 先把第 ch 個物體的量測值與平均值存起來 (切短時序路徑)
     reg  [14:0] m;

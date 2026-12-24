@@ -5,7 +5,7 @@
   pip install pillow
   python tools/gen_cjk_font.py
 
-字型取自 Windows 的細明體 (mingliu.ttc, 16 px)，只取標籤需要的 13 個字。
+字型取自 Windows 的細明體 (mingliu.ttc, 16 px)，只取標籤需要的 15 個字。
 索引 (與 rtl/ovl_prep.v 一致):
   0 紅  1 綠  2 藍  3 黃  4 正  5 方  6 形  7 長  8 圓  9 三  10 角  11 未  12 知  13 距  14 離
 """

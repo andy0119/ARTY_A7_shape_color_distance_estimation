@@ -15,7 +15,8 @@
 //  BTN2 重新初始化相機   BTN3 顯示資訊
 //  UART 指令: s 快照, c 校正, C 第二點校正 (2 * CAL_DIST_MM 處), r 重新初始化, i 資訊, t/T 門檻 -/+8, m/M 色差 -/+8
 //  LED0..3 = 偵測到 紅 / 綠 / 藍 / 黃 方塊 (任一個)
-//  RGB LD0: 藍 = 初始化中, 綠 = 相機 OK, 紅 = SCCB 錯誤或晶片 ID 不符
+//  RGB LD0: 藍 = 初始化中, 綠 = 相機 OK, 紅 = 讀不到相機 / SCCB 錯誤 / 超過 1 秒沒有影像
+//  超過 1 秒沒有影像時，清掉所有物體 (不會停在舊的距離)，HDMI 影像換成深藍色
 // ===========================================================================
 module top #(
     parameter integer SYS_HZ       = 100_000_000,
@@ -176,16 +177,15 @@ module top #(
     wire               r_tgl;
     wire [NOBJ*11-1:0] r_xmin, r_xmax, r_ymin, r_ymax;
     wire [NOBJ*20-1:0] r_cnt;
-    wire [NOBJ*13-1:0] r_diag;
     wire [NOBJ*20-1:0] r_hull, r_oct;
-    wire [NOBJ*12-1:0] r_asym;
+    wire [NOBJ*12-1:0] r_asym, r_dp, r_dm;
 
     color_detect #(.NS(NS), .MIN_RUN(4), .MIN_PIX(300)) u_det (
         .clk(pclk), .rst(prst), .pix_valid(pv), .pix(pd), .x(px), .y(py), .frame_sync(fsync),
         .th(th), .margin(margin),
         .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m),
         .res_valid(r_valid), .res_xmin(r_xmin), .res_xmax(r_xmax),
-        .res_ymin(r_ymin), .res_ymax(r_ymax), .res_cnt(r_cnt), .res_diag(r_diag), .res_hull(r_hull), .res_oct(r_oct), .res_asym(r_asym), .res_tgl(r_tgl));
+        .res_ymin(r_ymin), .res_ymax(r_ymax), .res_cnt(r_cnt), .res_dp(r_dp), .res_dm(r_dm), .res_hull(r_hull), .res_oct(r_oct), .res_asym(r_asym), .res_tgl(r_tgl));
 
     reg         snap_req_tgl;
     wire        snap_done_tgl;
@@ -226,20 +226,32 @@ module top #(
     reg  [NOBJ-1:0]    o_valid;
     reg  [NOBJ*11-1:0] o_xmin, o_xmax, o_ymin, o_ymax;
     reg  [NOBJ*20-1:0] o_cnt;
-    reg  [NOBJ*13-1:0] o_diag;
     reg  [NOBJ*20-1:0] o_hull, o_oct;
-    reg  [NOBJ*12-1:0] o_asym;
+    reg  [NOBJ*12-1:0] o_asym, o_dp, o_dm;
     reg  [10:0] o_fw, o_fh;
-    reg  [7:0]  res_dly;            // 延後 160 個時脈，等寬高/形狀/尺寸 (循序除法、開根號) 算完
-    wire        res_go = (res_dly == 8'd160);
+    // 超過 1 秒沒有新影格 -> no_sig，清掉物體並重算一次 (讓距離、標籤、報告都變成沒有物體)
+    reg  [27:0] sig_cnt;
+    reg         no_sig, no_sig_d;
     always @(posedge clk) begin
-        res_dly <= res_new ? 8'd1 : (res_dly == 8'd0 || res_go) ? 8'd0 : res_dly + 8'd1;
-        if (res_new) begin       // 偵測結果在整個影格期間都穩定
+        no_sig_d <= no_sig;
+        if (rst || res_new) begin sig_cnt <= 28'd0; no_sig <= 1'b0; end
+        else if (sig_cnt == SYS_HZ - 1) no_sig <= 1'b1;
+        else sig_cnt <= sig_cnt + 28'd1;
+    end
+    wire        sig_lost = no_sig && !no_sig_d;
+    // 等寬高 / 中心打完暫存器再開始算形狀，算完 (shp_done) 才算距離
+    reg  [2:0]  res_dly;
+    wire        res_go, shp_busy;
+    wire        shp_start = res_dly[2];
+    always @(posedge clk) begin
+        res_dly <= {res_dly[1:0], res_new | sig_lost};
+        if (rst || sig_lost) o_valid <= {NOBJ{1'b0}};
+        else if (res_new) begin       // 偵測結果在整個影格期間都穩定
             o_valid <= r_valid;
             o_xmin <= r_xmin; o_xmax <= r_xmax;
             o_ymin <= r_ymin; o_ymax <= r_ymax;
             o_cnt  <= r_cnt;
-            o_diag <= r_diag;
+            o_dp   <= r_dp;   o_dm   <= r_dm;
             o_hull <= r_hull;
             o_oct  <= r_oct;
             o_asym <= r_asym;
@@ -265,22 +277,21 @@ module top #(
                 o_cx[c*11 +: 11] <= o_valid[c] ? sx[11:1] : 11'd0;
                 o_cy[c*11 +: 11] <= o_valid[c] ? sy[11:1] : 11'd0;
             end
-            wire [14:0] sz;
-            wire [27:0] dbg;
-            assign o_dbg[c*28 +: 28] = dbg;
-            assign o_meas[c*15 +: 15] = sz;
-            shape_classify u_shape (
-                .clk(clk), .valid(o_valid[c]), .w(o_w[c*11 +: 11]), .h(o_h[c*11 +: 11]),
-                .cnt(o_hull[c*20 +: 20]), .diag(o_diag[c*13 +: 13]), .oct(o_oct[c*20 +: 20]), .asym(o_asym[c*12 +: 12]),
-                .cx(o_cx[c*11 +: 11]), .cy(o_cy[c*11 +: 11]), .comp(~sw[2]),   // SW2 往上: 平的紙片，不做側面補償
-                .shape(o_shape[c*8 +: 8]), .size(sz), .dbg(dbg));
         end
     endgenerate
+
+    (* ASYNC_REG = "TRUE" *) reg [1:0] flat_s;
+    always @(posedge clk) flat_s <= {flat_s[0], sw[2]};   // SW2 往上: 平的紙片，不做側面補償
+    shape_multi #(.N(NOBJ), .F_PX(FOCAL_PX)) u_shape (
+        .clk(clk), .rst(rst), .start(shp_start), .comp(~flat_s[1]),
+        .valid(o_valid), .w(o_w), .h(o_h), .cx(o_cx), .cy(o_cy),
+        .cnt(o_hull), .dp(o_dp), .dm(o_dm), .oct(o_oct), .asym(o_asym),
+        .shape(o_shape), .size(o_meas), .dbg(o_dbg), .busy(shp_busy), .done(res_go));
 
     // ------------------------------------------------------------------ 測距 (四色)
     wire [NOBJ*20-1:0] dist_mm;
     wire [NOBJ-1:0]    dist_valid;
-    wire               dist_upd;
+    wire               dist_upd, dist_idle;
     wire [31:0]        k_fx;
     wire signed [20:0] e_ofs;           // 邊緣偏差 (像素 * 256)
 
@@ -288,7 +299,7 @@ module top #(
                      .EDGE_OFS_X100(EDGE_OFS_X100)) u_dist (
         .clk(clk), .rst(rst), .new_res(res_go), .valid(o_valid),
         .meas_px(o_meas), .calibrate(cmd_cal), .calibrate2(cmd_cal2),
-        .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dist_upd));
+        .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dist_upd), .idle(dist_idle));
 
     // ------------------------------------------------------------------ 量測統計: FPS / PCLK
     localparam integer ONE_MS = SYS_HZ / 1000;
@@ -404,8 +415,14 @@ module top #(
     localparam integer OVW = 195;
     wire [NOBJ*OVW-1:0] ov_bus;
     wire             ov_tgl, ov_ack;
+    // 從收到新影格到距離、BCD 都算完之前不更新標籤，避免新外框配到舊距離
+    reg [9:0] ov_wait;
+    always @(posedge clk)
+        if (rst || res_new || sig_lost || (|res_dly) || shp_busy || !dist_idle) ov_wait <= 10'd1023;
+        else if (ov_wait != 10'd0) ov_wait <= ov_wait - 10'd1;
+
     ovl_prep #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_ovl (
-        .clk(clk), .rst(rst), .valid(o_valid),
+        .clk(clk), .rst(rst), .hold(ov_wait != 10'd0), .valid(o_valid),
         .xmin(o_xmin), .xmax(o_xmax), .ymin(o_ymin), .ymax(o_ymax),
         .shape(o_shape), .dist_mm(dist_mm), .dist_valid(dist_valid),
         .ov(ov_bus), .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
@@ -421,7 +438,7 @@ module top #(
         .clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(hrst_sh[3]),
         .fb_addr(fb_addr), .fb_data(fb_data),
         .ov_in(ov_bus), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
-        .swap(~sw[0]), .jb(jb));   // 實測: JB1-4 是正端，SW0 = 0 即正確
+        .swap(~sw[0]), .no_sig(no_sig), .jb(jb));   // 實測: JB1-4 是正端，SW0 = 0 即正確
 
     // ------------------------------------------------------------------ LED
     generate
@@ -434,7 +451,8 @@ module top #(
     always @(posedge clk) pwm <= pwm + 4'd1;
     wire dim    = (pwm == 4'd0);                 // RGB LED 很亮，只開 1/16
     wire cam_ok = init_done && (sccb_err == 8'd0) && (chip_id == 16'h5640);
-    assign led0_b = dim && !init_done;
-    assign led0_g = dim && cam_ok;
-    assign led0_r = dim && init_done && !cam_ok;
+    wire cam_no = !init_done && (id_tries >= 8'd4);   // 兩種接法都試過兩次還是讀不到
+    assign led0_b = dim && !init_done && !cam_no;
+    assign led0_g = dim && cam_ok && !no_sig;
+    assign led0_r = dim && (cam_no || (init_done && (!cam_ok || no_sig)));
 endmodule

@@ -91,6 +91,14 @@ set_clock_groups -asynchronous \
     -group [get_clocks -of_objects [get_pins {u_clk/u_pll/CLKOUT0 u_clk/u_pll/CLKOUT1}]] \
     -group [get_clocks {cam_pclk_a cam_pclk_b}]
 
+## 相機資料 / HREF / VSYNC: 假設相機在 PCLK 下降緣換資料、上升緣取樣，換資料後 -2 ~ +6 ns 內穩定
+## (含排線與 JD 的 200 歐姆電阻)。這是估計值，若換了相機模組或改了 PCLK 極性 (0x4740) 要重新確認
+set cam_in [get_ports {jc[2] jc[6] jd[*]}]
+set_input_delay -clock cam_pclk_a -clock_fall -max  6.0 -add_delay $cam_in
+set_input_delay -clock cam_pclk_a -clock_fall -min -2.0 -add_delay $cam_in
+set_input_delay -clock cam_pclk_b -clock_fall -max  6.0 -add_delay $cam_in
+set_input_delay -clock cam_pclk_b -clock_fall -min -2.0 -add_delay $cam_in
+
 ## 慢速 / 非同步 I/O
 set_false_path -from [get_ports {btn[*] sw[*] ck_rst_n uart_rxd}]
 set_false_path -to   [get_ports {led[*] led0_r led0_g led0_b uart_txd jc[*] jb[*]}]
@@ -102,3 +110,4 @@ set_property CFGBVS VCCO [current_design]
 set_property BITSTREAM.GENERAL.COMPRESS TRUE [current_design]
 set_property BITSTREAM.CONFIG.CONFIGRATE 33 [current_design]
 set_property CONFIG_MODE SPIx4 [current_design]
+set_property BITSTREAM.CONFIG.SPI_BUSWIDTH 4 [current_design]

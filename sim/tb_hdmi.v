@@ -33,7 +33,7 @@ module tb_hdmi;
     reg  [NO-1:0]    dvalid = 12'b1;
     wire [NO*OVW-1:0] ov;
     wire ov_tgl, ov_ack;
-    ovl_prep #(.OVW(OVW)) u_prep (.clk(clk), .rst(rst), .valid(valid), .xmin(xmin), .xmax(xmax),
+    ovl_prep #(.OVW(OVW)) u_prep (.clk(clk), .rst(rst), .hold(1'b0), .valid(valid), .xmin(xmin), .xmax(xmax),
         .ymin(ymin), .ymax(ymax), .shape(shape), .dist_mm(dist), .dist_valid(dvalid),
         .ov(ov), .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
 
@@ -41,7 +41,7 @@ module tb_hdmi;
     reg swap = 0;
     hdmi_out #(.OVW(OVW)) dut (.clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(rst_pix),
         .fb_addr(fb_addr), .fb_data(fb_data), .ov_in(ov), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
-        .swap(swap), .jb(jb));
+        .swap(swap), .no_sig(1'b0), .jb(jb));
 
     // ---- 收序列資料 (P 端: D0=jb[6], D1=jb[5], D2=jb[4], CLK=jb[7])
     reg [9:0] w0, w1, w2, wc;
