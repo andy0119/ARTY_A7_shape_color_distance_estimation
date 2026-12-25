@@ -30,6 +30,16 @@
 
 ## 3. 開機與燒錄
 
+**最快的方法（Windows）**：接好線，點兩下專案資料夾裡的 `burn.bat`，再照畫面按 Enter。它會自動找到 Vivado 和板子，依序做完：
+
+1. 燒錄，並檢查版本、相機、晶片溫度和相機訊號。
+2. 30 cm、60 cm 兩點校正。
+3. 量 20～70 cm 的準確度（不想量就按 Esc 結束）。
+
+過程和結果存在 `build/burn_log.txt`。板子已經在跑、只想重新檢查和校正時，執行 `.\burn.bat check`，不會重新燒錄。
+
+想自己一步一步做，照下面的步驟：
+
 1. 接上 micro-USB，打開 HDMI 螢幕。
 2. 打開裝置管理員 → 連接埠，找到 **USB Serial Port (COMX)**，記下 X。
 3. 開序列埠程式：Serial、**COMX**、**921600**、Flow control None。
@@ -51,10 +61,10 @@
 > 板子斷電後設定會消失，每次開機都要重新燒錄。不想每次燒的話，可以寫進板上的 Flash（會覆蓋 Flash 原本的內容，JP1 要插著才會從 Flash 開機）：
 >
 > ```powershell
-> vivado -mode batch -source scripts/program_flash.tcl
+> .\burn.bat flash
 > ```
 >
-> 預設的 Flash 型號是 S25FL128S。Arty A7 各版本用的不同，出現型號錯誤時，請看 `scripts/program_flash.tcl` 開頭的說明。
+> Arty A7 各版本用的 Flash 型號不同，它會自動試 S25FL128S 和 MT25QL128 兩種。自己下指令的方法見 `scripts/program_flash.tcl` 開頭的說明。
 
 ## 4. 量測
 
