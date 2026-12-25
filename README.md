@@ -41,7 +41,6 @@
      ```
      如果顯示找不到 `vivado`，把它換成完整路徑，例如 `& "C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat"`（依你安裝的位置和版本）。
      有自己編譯過（`build/` 裡有 `.bit`）就會燒自己編的，否則燒 `bitstream/` 裡附的；執行時會印出用的是哪一個。
-   - **注意**：`bitstream/` 裡附的還是 12/06 的舊版，沒有完整 640×480 畫面、貼著邊緣的框和 60 cm 校正；新版在板子上測過後才會換上。要用新功能，請先照下面「自行編譯」產生 `build/` 裡的檔案。
 5. 燒錄完成後序列埠會印出：
    ```
    == Arty A7 + OV5640 color block distance meter ==
