@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // hdmi_out : 640x480 @ 60 Hz DVI/HDMI 輸出 (像素時脈 25 MHz，序列 125 MHz DDR)
 //
-//   畫面 = 320x240 畫面緩衝放大 2 倍 + 四色外框 + 文字標籤 (例如「紅_正方形_距離34.6cm」)
+//   畫面 = 640x480 畫面緩衝 + 沿著物體邊緣的四色輪廓線 + 文字標籤 (例如「紅_正方形_距離34.6cm」)
 //
 //   MUSE LAB PMOD-HDMI v1.1 的差動對是「上下兩排同一行」(JB1/JB7, JB2/JB8 ...)，
 //   與 Arty JB 的 FPGA 差動對 (JB1/JB2 ...) 不同，所以每條 TMDS 線用兩支單端腳
@@ -21,8 +21,12 @@ module hdmi_out #(
     input  wire             clk_pix,
     input  wire             clk_ser,       // 5 x clk_pix，同一個 PLL
     input  wire             rst_pix,
-    output wire [16:0]      fb_addr,
-    input  wire [15:0]      fb_data,       // fb_addr 之後 2 個時脈
+    output wire [9:0]       fb_x,          // 畫面緩衝座標
+    output wire [9:0]       fb_y,
+    input  wire [23:0]      fb_rgb,        // fb_x / fb_y 之後 2 個時脈
+    input  wire             fb_line,       // 這點在輪廓線上 (與 fb_rgb 同時)
+    input  wire [1:0]       fb_lcol,       // 輪廓線的顏色 (0..3)
+    input  wire             rect,          // 非同步，1 = 不畫輪廓線，改畫長方形外框
     input  wire [NOBJ*OVW-1:0] ov_in,      // 系統域資料 (交握保持穩定)
     input  wire             ov_tgl,        // 系統域 toggle (未同步)
     output reg              ov_ack,
@@ -48,10 +52,8 @@ module hdmi_out #(
     wire hs0 = ~((hc >= H_VIS + H_FP) && (hc < H_VIS + H_FP + H_SYNC));   // 負極性
     wire vs0 = ~((vc >= V_VIS + V_FP) && (vc < V_VIS + V_FP + V_SYNC));
 
-    // 畫面緩衝位址: (vc/2)*320 + hc/2
-    wire [7:0] fy = vc[8:1];
-    wire [8:0] fx = hc[9:1];
-    assign fb_addr = {1'b0, fy, 8'd0} + {3'd0, fy, 6'd0} + {8'd0, fx};
+    assign fb_x = hc;
+    assign fb_y = vc;
 
     // ---------------------------------------------------------------- 疊圖資料 (垂直遮沒時拷貝)
     (* ASYNC_REG = "TRUE" *) reg [2:0] tg_s = 3'b000;
@@ -112,7 +114,8 @@ module hdmi_out #(
     endfunction
 
     // ---------------------------------------------------------------- 第 1、2 級: 外框 / 文字
-    reg [NOBJ-1:0] box1, lbl1, box2, lbl2, bit2;
+    localparam [10:0] NEAR = 11'd8;       // 輪廓線只畫在物體外框往外 8 點以內 (移動中的物體，線會比外框先更新)
+    reg [NOBJ-1:0] box1, lbl1, near1, box2, lbl2, near2, bit2;
     reg [3:0] ci1 [0:NOBJ-1];
     reg [3:0] gc1 [0:NOBJ-1], gr1 [0:NOBJ-1];
     reg       de1, hs1, vs1, de2, hs2, vs2;
@@ -133,6 +136,7 @@ module hdmi_out #(
             wire [10:0] dx = h - lx, dy = w - ly;
             always @(posedge clk_pix) begin
                 box1[g] <= v && ((inx && ey) || (iny && ex));
+                near1[g] <= v && (h + NEAR >= x0) && (h <= x1 + NEAR) && (w + NEAR >= y0) && (w <= y1 + NEAR);
                 lbl1[g] <= v && (h >= lx) && (dx < 11'd256) && (w >= ly) && (dy < 11'd16);
                 ci1[g]  <= dx[7:4];
                 gc1[g]  <= dx[3:0];
@@ -143,6 +147,7 @@ module hdmi_out #(
             always @(posedge clk_pix) begin
                 bit2[g] <= cell_bit(chr, gr1[g], gc1[g]);
                 box2[g] <= box1[g];
+                near2[g] <= near1[g];
                 lbl2[g] <= lbl1[g] && (chr != " ");   // 空白格透明
             end
         end
@@ -166,9 +171,9 @@ module hdmi_out #(
     reg [23:0] rgb3;
     reg        de3, hs3, vs3;
     (* ASYNC_REG = "TRUE" *) reg [1:0] ns_s = 2'b00;
-    always @(posedge clk_pix) ns_s <= {ns_s[0], no_sig};
-    wire [23:0] vid = ns_s[1] ? 24'h000060 : {fb_data[15:11], fb_data[15:13], fb_data[10:5], fb_data[10:9],
-                       fb_data[4:0], fb_data[4:2]};
+    (* ASYNC_REG = "TRUE" *) reg [1:0] rc_s = 2'b00;
+    always @(posedge clk_pix) begin ns_s <= {ns_s[0], no_sig}; rc_s <= {rc_s[0], rect}; end
+    wire [23:0] vid = ns_s[1] ? 24'h000060 : fb_rgb;
     integer k;
     reg [23:0] pix;
     reg        done;
@@ -178,7 +183,9 @@ module hdmi_out #(
         for (k = 0; k < NOBJ; k = k + 1)
             if (!done && lbl2[k]) begin pix = bit2[k] ? ocol(k / NS) : 24'h000000; done = 1'b1; end
         for (k = 0; k < NOBJ; k = k + 1)
-            if (!done && box2[k]) begin pix = ocol(k / NS); done = 1'b1; end
+            if (!done && (rc_s[1] ? box2[k] : (near2[k] && fb_line && fb_lcol == k / NS))) begin
+                pix = ocol(k / NS); done = 1'b1;
+            end
     end
     always @(posedge clk_pix) begin
         rgb3 <= de2 ? pix : 24'h000000;

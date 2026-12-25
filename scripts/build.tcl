@@ -22,6 +22,13 @@ phys_opt_design
 report_timing_summary -file [file join $out timing.rpt]
 report_timing -max_paths 30 -nworst 1 -unique_pins -file [file join $out timing_paths.rpt]
 report_utilization    -file [file join $out utilization.rpt]
+# 耗電與晶片溫度: 用偏嚴的條件估算 (環境 40 度、沒有風、最耗電的晶片)，商用級晶片上限是 85 度
+set_operating_conditions -process maximum -ambient_temp 40 -airflow 0
+set power [report_power -return_string]
+set f [open [file join $out power.rpt] w]; puts $f $power; close $f
+foreach key {{Total On-Chip Power (W)} {Junction Temperature (C)}} {
+    foreach line [split $power "\n"] { if {[string first $key $line] >= 0} { puts "POWER $line"; break } }
+}
 # 時序沒過就不產生 bitstream (避免燒進會隨溫度 / 板子時好時壞的版本)
 foreach {name opt} {setup -setup hold -hold} {
     set p [get_timing_paths $opt -max_paths 1]

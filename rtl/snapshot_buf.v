@@ -18,9 +18,8 @@ module snapshot_buf (
     output reg         done_tgl,    // 給系統時脈域
     input  wire        clk_sys,
     input  wire [14:0] rd_addr,
-    output reg  [7:0]  rd_data
+    output wire [7:0]  rd_data      // rd_addr 之後 1 個時脈
 );
-    (* ram_style = "block" *) reg [7:0] mem [0:19199];
 
     (* ASYNC_REG = "TRUE" *) reg [2:0] req_s;
     (* ASYNC_REG = "TRUE" *) reg [1:0] ov_s;
@@ -51,6 +50,7 @@ module snapshot_buf (
     wire [7:0]  px  = (ov_s[1] && s1_match) ? 8'hE3
                                             : {s1_pix[15:13], s1_pix[10:8], s1_pix[4:3]};
 
-    always @(posedge pclk) if (we) mem[wa] <= px;
-    always @(posedge clk_sys) rd_data <= mem[rd_addr];
+    // 4096 x 8 的 BRAM 5 塊 (fb_ram 在 hdmi_fb.v；讓工具自己切會用到 8 塊)
+    fb_ram #(.W(8), .BANKS(5), .BW(3), .AW(12)) u_mem (.wclk(pclk), .we(we), .wa(wa), .wd(px),
+                                                       .rclk(clk_sys), .ra(rd_addr), .q(rd_data));
 endmodule

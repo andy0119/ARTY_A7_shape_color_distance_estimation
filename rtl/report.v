@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 // ---------------------------------------------------------------------------
 // report : 依文字樣板 (report_tpl.vh，由 tools/gen_tables.py 產生) 把數值
-//          轉成 ASCII 由 UART 送出；也負責傾印 160x120 快照
+//          轉成 ASCII 由 UART 送出；也負責傾印 160x120 快照和錄下來的相機訊號 (sig_probe)
 //
 //   樣板項目 14 bit: [13:11]=型別 0 字元 / 1 十進位數字 / 2 十六進位數字 / 3 結束
 //                                   4 欄位值直接當 ASCII 字元
@@ -19,8 +19,10 @@ module report #(
     input  wire           req_info,
     input  wire           req_boot,
     input  wire           req_img,
-    output reg  [14:0]    img_addr,
+    input  wire           req_wav,
+    output reg  [14:0]    img_addr,         // 快照 / 相機訊號共用位址
     input  wire [7:0]     img_data,
+    input  wire [7:0]     wav_data,
     output reg            tx_valid,
     output reg  [7:0]     tx_data,
     input  wire           tx_busy
@@ -34,13 +36,14 @@ module report #(
     // 每個樣板項目: S_PREP 讀樣板 -> S_PREP2 從 NF 個欄位中選出 -> S_TPL 送出 (切短時序路徑)
 
     reg [3:0]  st, ret;
-    reg [2:0]  cur_t;
+    reg [3:0]  cur_t;
     reg [7:0]  ti;
     reg [6:0]  fi;
     reg [4:0]  bi;
     reg [19:0] bin_sh;
     reg [23:0] bcd_sh;
-    reg        p_stat, p_info, p_boot, p_img;
+    reg        p_stat, p_info, p_boot, p_img, p_wav;
+    reg        is_wav;               // 正在送的是相機訊號
 
     reg [19:0] raw [0:NF-1];
     reg [23:0] bcd [0:NF-1];
@@ -67,9 +70,9 @@ module report #(
 
     always @(posedge clk) begin
         if (rst) begin
-            st <= S_IDLE; ret <= S_IDLE; cur_t <= 3'd0; ti <= 8'd0; fi <= 7'd0; bi <= 5'd0;
+            st <= S_IDLE; ret <= S_IDLE; cur_t <= 4'd0; ti <= 8'd0; fi <= 7'd0; bi <= 5'd0;
             bin_sh <= 20'd0; bcd_sh <= 24'd0;
-            p_stat <= 1'b0; p_info <= 1'b0; p_boot <= 1'b0; p_img <= 1'b0;
+            p_stat <= 1'b0; p_info <= 1'b0; p_boot <= 1'b0; p_img <= 1'b0; p_wav <= 1'b0; is_wav <= 1'b0;
             img_addr <= 15'd0; tx_valid <= 1'b0; tx_data <= 8'h00;
             e <= 14'd0; e_bcd <= 24'd0; e_raw <= 20'd0;
         end else begin
@@ -77,11 +80,14 @@ module report #(
             if (req_info) p_info <= 1'b1;
             if (req_boot) begin p_boot <= 1'b1; p_info <= 1'b1; end
             if (req_img)  p_img  <= 1'b1;
+            if (req_wav)  p_wav  <= 1'b1;
 
             case (st)
                 S_IDLE: begin
                     if (p_img) begin
                         p_img <= 1'b0; cur_t <= T_IMGHDR; st <= S_LOAD;
+                    end else if (p_wav) begin
+                        p_wav <= 1'b0; cur_t <= T_WAVHDR; st <= S_LOAD;
                     end else if (p_boot) begin
                         p_boot <= 1'b0; cur_t <= T_BOOT; st <= S_LOAD;
                     end else if (p_info) begin
@@ -127,9 +133,11 @@ module report #(
                         3'd2: begin tx_data <= e_hc;          tx_valid <= 1'b1; ti <= ti + 8'd1; ret <= S_PREP; st <= S_WAIT; end
                         3'd4: begin tx_data <= e_raw[7:0];    tx_valid <= 1'b1; ti <= ti + 8'd1; ret <= S_PREP; st <= S_WAIT; end
                         default: begin
-                            if (cur_t == T_IMGHDR) begin img_addr <= 15'd0; st <= S_IMG_A; end
+                            if (cur_t == T_IMGHDR || cur_t == T_WAVHDR) begin
+                                img_addr <= 15'd0; is_wav <= (cur_t == T_WAVHDR); st <= S_IMG_A;
+                            end
                             else if (cur_t == T_STAT_R || cur_t == T_STAT_G || cur_t == T_STAT_B) begin
-                                cur_t <= cur_t + 3'd1; ti <= 8'd0; st <= S_PREP;   // 下一色的那一行
+                                cur_t <= cur_t + 4'd1; ti <= 8'd0; st <= S_PREP;   // 下一色的那一行
                             end
                             else st <= S_IDLE;
                         end
@@ -142,10 +150,10 @@ module report #(
                 S_IMG_A:  st <= S_IMG_W1;
                 S_IMG_W1: st <= S_IMG_W2;
                 S_IMG_W2: begin
-                    tx_data <= img_data; tx_valid <= 1'b1; ret <= S_IMG_NX; st <= S_WAIT;
+                    tx_data <= is_wav ? wav_data : img_data; tx_valid <= 1'b1; ret <= S_IMG_NX; st <= S_WAIT;
                 end
                 S_IMG_NX: begin
-                    if (img_addr == 15'd19199) begin
+                    if (img_addr == (is_wav ? 15'd4095 : 15'd19199)) begin
                         cur_t <= T_IMGEND; ti <= 8'd0; st <= S_PREP;
                     end else begin
                         img_addr <= img_addr + 15'd1; st <= S_IMG_A;

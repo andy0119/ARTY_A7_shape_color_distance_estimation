@@ -66,10 +66,10 @@ module tb_pipeline;
         end
     endgenerate
     // u_s0: 平面 (comp = 0)   u_s1: 立體側面補償 (comp = 1)
-    shape_multi #(.N(NO)) u_s0 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b0), .valid(r_valid), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
-        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp0), .size(sz0), .dbg(), .busy(), .done());
-    shape_multi #(.N(NO)) u_s1 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b1), .valid(r_valid), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
-        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp1), .size(sz1), .dbg(), .busy(), .done());
+    shape_multi #(.N(NO)) u_s0 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b0), .valid(r_valid), .same({NO{1'b0}}), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
+        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp0), .size(sz0), .dbg(), .fresh(), .busy(), .done());
+    shape_multi #(.N(NO)) u_s1 (.clk(clk), .rst(rst), .start(shp_go), .comp(1'b1), .valid(r_valid), .same({NO{1'b0}}), .w(wb), .h(hb), .cx(cxb), .cy(cyb),
+        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp1), .size(sz1), .dbg(), .fresh(), .busy(), .done());
     wire [7:0]  shp_c0 = shp1[0*8 +: 8], shp_c1 = shp1[1*8 +: 8];
     wire [10:0] sz_c0 = (sz1[0*15 +: 15] + 15'd8) >> 4, sz_c1 = (sz1[1*15 +: 15] + 15'd8) >> 4;
 
@@ -78,7 +78,7 @@ module tb_pipeline;
     reg [NO*15-1:0] meas = 0;
     wire [NO*20-1:0] dist; wire [NO-1:0] dvalid; wire upd; wire [31:0] kfx;
     distance_multi #(.N(NO), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(50), .FOCAL_PX(554)) u_dist (
-        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .calibrate(cal), .calibrate2(1'b0), .idle(),
+        .clk(clk), .rst(rst), .new_res(new_res), .valid(r_valid), .meas_px(meas), .fresh({NO{1'b0}}), .calibrate(cal), .calibrate2(1'b0), .idle(),
         .dist_mm(dist), .dist_valid(dvalid), .k_fx(kfx), .ofs(), .upd(upd));
 
     // ---- 影像產生 ----
@@ -173,7 +173,7 @@ module tb_pipeline;
         repeat (100) @(negedge pclk);        // 等四色結算完
         @(posedge clk) shp_go = 1;
         @(posedge clk) shp_go = 0;
-        repeat (12 * 600) @(posedge clk);    // 形狀判斷 / 邊長 (12 個物體輪流)
+        repeat (12 * 1700) @(posedge clk);   // 形狀判斷 / 邊長 (12 個物體輪流)
 
         $display("---- frame ----");
         check("frame_w", fw, 640);

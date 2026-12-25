@@ -4,7 +4,8 @@
 //   - 從 jb 腳位 (P 端) 收回 DDR 序列資料，以時脈通道對齊 10 bit 字
 //   - TMDS 解碼，重建一整張 640x480 畫面
 //   - 檢查: 時序 (每列 640 個有效像素、480 列、hsync/vsync 寬度)、
-//           畫面緩衝放大、紅色外框、標籤文字、正負端互補
+//           畫面緩衝 (真正的 hdmi_fb，整張 640x480 逐點比對)、標籤文字、正負端互補、
+//           紅色圓形的輪廓線是一整圈圓、SW3 (rect) = 1 時改回長方形外框
 // ---------------------------------------------------------------------------
 module tb_hdmi;
     reg clk_pix = 0, clk_ser = 0, clk = 0;
@@ -14,20 +15,50 @@ module tb_hdmi;
 
     reg rst = 1, rst_pix = 1;
 
-    // ---- 假的畫面緩衝: 像素 (x, y) = {x[4:0], y[5:0], 5'b0} 之類的圖樣，延遲 2 時脈
-    wire [16:0] fb_addr;
-    reg  [16:0] a1, a2;
-    always @(posedge clk_pix) begin a1 <= fb_addr; a2 <= a1; end
-    wire [8:0]  fx = a2 % 320;
-    wire [7:0]  fy = a2 / 320;
-    wire [15:0] fb_data = {fx[4:0], fy[5:0], 5'b10101};
+    // ---- 畫面緩衝: 開始時寫入一整張圖樣 (8x8 交錯: 每點獨立的黑白 / 每 2x2 一種顏色)
+    wire [9:0]  fb_x, fb_y;
+    wire [23:0] fb_rgb;
+    reg         wv = 0;
+    reg  [15:0] wp = 0;
+    reg  [10:0] wx = 0, wy = 0;
+    reg  [3:0]  wm = 0;
+    wire        fb_line;
+    wire [1:0]  fb_lcol;
+    reg         pck = 0, prun = 1;      // 寫完就停，模擬比較快
+    always #5 if (prun) pck = ~pck;
+    hdmi_fb u_fb (.pclk(pck), .s1_valid(wv), .s1_pix(wp), .s1_x(wx), .s1_y(wy), .s1_match(wm), .overlay(1'b0),
+        .clk_pix(clk_pix), .rd_x(fb_x), .rd_y(fb_y), .rd_rgb(fb_rgb), .rd_line(fb_line), .rd_lcol(fb_lcol));
+    // 被認出來的點: 紅色圓 (半徑 80)、藍色圓 (半徑 40)、一塊沒有對應物體的綠色 (不該畫線)
+    function [3:0] mat(input integer px, input integer py);
+        mat = {1'b0, (2*px - 879) * (2*px - 879) + (2*py - 799) * (2*py - 799) < 6400,
+               px >= 500 && px < 530 && py >= 100 && py < 130,
+               (2*px - 359) * (2*px - 359) + (2*py - 399) * (2*py - 399) < 25600};
+    endfunction
+    function [15:0] pat(input integer px, input integer py);
+        reg [31:0] h; reg bw;
+        begin
+            bw = px[3] ^ py[3];
+            h = (bw ? px : px / 2 + 5000) * 32'd73856093 ^ (bw ? py : py / 2) * 32'd19349663;
+            h = (h ^ (h >> 13)) * 32'd1274126177;
+            pat = bw ? {16{h[20]}} : h[31:16];
+        end
+    endfunction
+    integer wi, wj;
+    initial begin
+        #100;
+        for (wj = 0; wj < 480; wj = wj + 1) for (wi = 0; wi < 640; wi = wi + 1)
+            @(negedge pck) begin wv = 1; wx = wi; wy = wj; wp = pat(wi, wj); wm = mat(wi, wj); end
+        @(negedge pck) wv = 0;
+        repeat (10) @(negedge pck); prun = 0;
+    end
 
-    // ---- 疊圖: 只有紅色物體，外框 (100,120)-(259,279)，距離 346 mm，形狀 S
+    // ---- 疊圖: 紅色物體，外框 (100,120)-(259,279)，距離 346 mm，形狀 S
+    //            藍色物體，外框 (400,360)-(479,439) (掃到這裡時 rect = 1)
     localparam integer OVW = 195;
     localparam integer NO = 12;
-    reg  [NO-1:0]    valid = 12'b1;
-    reg  [NO*11-1:0] xmin = {121'd0, 11'd100}, xmax = {121'd0, 11'd259};
-    reg  [NO*11-1:0] ymin = {121'd0, 11'd120}, ymax = {121'd0, 11'd279};
+    reg  [NO-1:0]    valid = 12'b1000001;
+    reg  [NO*11-1:0] xmin = {55'd0, 11'd400, 55'd0, 11'd100}, xmax = {55'd0, 11'd479, 55'd0, 11'd259};
+    reg  [NO*11-1:0] ymin = {55'd0, 11'd360, 55'd0, 11'd120}, ymax = {55'd0, 11'd439, 55'd0, 11'd279};
     reg  [NO*8-1:0]  shape = {{11{"-"}}, "S"};
     reg  [NO*20-1:0] dist  = {220'd0, 20'd346};
     reg  [NO-1:0]    dvalid = 12'b1;
@@ -39,8 +70,10 @@ module tb_hdmi;
 
     wire [7:0] jb;
     reg swap = 0;
+    reg rect = 0;                       // 掃到第 330 列以後改成長方形外框
     hdmi_out #(.OVW(OVW)) dut (.clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(rst_pix),
-        .fb_addr(fb_addr), .fb_data(fb_data), .ov_in(ov), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
+        .fb_x(fb_x), .fb_y(fb_y), .fb_rgb(fb_rgb), .fb_line(fb_line), .fb_lcol(fb_lcol),
+        .rect(rect), .ov_in(ov), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
         .swap(swap), .no_sig(1'b0), .jb(jb));
 
     // ---- 收序列資料 (P 端: D0=jb[6], D1=jb[5], D2=jb[4], CLK=jb[7])
@@ -81,6 +114,7 @@ module tb_hdmi;
     integer x = 0, y = -1, prev_de = 0, line_px = 0, bad_line = 0, lines = 0;
     integer hs_len = 0, hs_max = 0, cap = 0, frame_done = 0;
     reg aligned = 0;
+    always @(y) rect = cap && (y >= 330);
     reg [9:0] r0, r1, r2;
     always @(posedge clk_ser or negedge clk_ser) begin
         #3;
@@ -98,7 +132,7 @@ module tb_hdmi;
                 prev_de = 0;
                 if (!r0[1]) begin
                     if (cap && frame_done == 0 && lines >= 480) frame_done = 1;
-                    if (!cap && $time > 34_000_000) cap = 1;
+                    if (!cap && $time > 15_500_000) cap = 1;     // 第 1 次垂直遮沒 (15.7 ms)
                     lines = 0; y = -1;
                 end
                 if (!r0[0]) hs_len = hs_len + 1; else begin if (hs_len > hs_max) hs_max = hs_len; hs_len = 0; end
@@ -120,12 +154,11 @@ module tb_hdmi;
         end
     endtask
 
-    // 期望的影像像素 (fb 放大 2 倍 + RGB565 展開)
+    // 期望的影像像素 (RGB565 展開)
     function [23:0] vid(input integer px, input integer py);
-        reg [15:0] p; reg [8:0] fx_; reg [7:0] fy_;
+        reg [15:0] p;
         begin
-            fx_ = px / 2; fy_ = py / 2;
-            p = {fx_[4:0], fy_[5:0], 5'b10101};
+            p = pat(px, py);
             vid = {p[15:11], p[15:13], p[10:5], p[10:9], p[4:0], p[4:2]};
         end
     endfunction
@@ -138,11 +171,13 @@ module tb_hdmi;
         end
     endfunction
 
-    integer i, j, tpx;
+    integer i, j, tpx, nline;
+    reg [180:0] ang;
+    real rr;
     initial begin
         #100 rst = 0;
         #200 rst_pix = 0;
-        // 等 3 張畫面 (疊圖在第 1 次垂直遮沒載入，第 2 張開始完整收)
+        // 疊圖在第 1 次垂直遮沒載入，完整收第 2 張
         wait (frame_done == 1);
         $display("---- link ----");
         chk("serial/complement errors", comp_err, 0);
@@ -153,19 +188,38 @@ module tb_hdmi;
         chk("pixel (11,11)",  img[11][11],  vid(11, 11));
         chk("pixel (639,479)", img[639][479], vid(639, 479));
         chk("pixel (400,300)", img[400][300], vid(400, 300));
-        $display("---- red box ----");
-        chk("box top-left (100,120)",   img[100][120], 24'hFF2020);
-        chk("box top (180,121)",        img[180][121], 24'hFF2020);
-        chk("box right (259,200)",      img[259][200], 24'hFF2020);
-        chk("box bottom (150,279)",     img[150][279], 24'hFF2020);
-        chk("inside box (180,200)",     img[180][200], vid(180, 200));
-        $display("---- label (above box at y=102..117, x=100..355) ----");
+        tpx = 0;                                             // 兩個物體與標籤附近以外的全部像素
+        for (j = 0; j < 480; j = j + 1) for (i = 0; i < 640; i = i + 1)
+            if (!(i >= 96 && i < 356 && j >= 100 && j < 284) && !(i >= 384 && i < 640 && j >= 340 && j < 440) &&
+                img[i][j] !== vid(i, j)) tpx = tpx + 1;
+        chk("whole 640x480 picture: wrong pixels", tpx, 0);
+        $display("---- outline (red circle, radius 80) ----");
+        // 每一點: 線上的點離圓心 80.5 ~ 82.9 (另外用 Python 算過)；圓內與圓外都是影像。每個角度都要有線 (一整圈不能斷)
+        tpx = 0; nline = 0; ang = 0;
+        for (j = 116; j < 284; j = j + 1) for (i = 96; i < 264; i = i + 1) begin
+            rr = $sqrt((i - 179.5) * (i - 179.5) + (j - 199.5) * (j - 199.5));
+            if (rr > 80.4 && rr < 83.0) begin
+                if (img[i][j] === 24'hFF2020) begin nline = nline + 1; ang[$rtoi(($atan2(j - 199.5, i - 179.5) + 3.1415926) * 28.64)] = 1'b1; end
+            end else if (img[i][j] !== vid(i, j)) tpx = tpx + 1;
+        end
+        chk("wrong pixels inside / outside ring", tpx, 0);
+        chk("ring closed (180 directions)", &ang[179:0], 1);
+        chk("ring about 2 px wide", nline > 850 && nline < 1250, 1);
+        chk("no rectangle corner (100,120)", img[100][120], vid(100, 120));
+        $display("---- rectangle when SW3 is up (blue) ----");
+        chk("box top-left (400,360)",   img[400][360], 24'h2080FF);
+        chk("box top (440,361)",        img[440][361], 24'h2080FF);
+        chk("box right (479,400)",      img[479][400], 24'h2080FF);
+        chk("box bottom (440,439)",     img[440][439], 24'h2080FF);
+        chk("no outline (398,400)",     img[398][400], vid(398, 400));
+        chk("inside box (440,400)",     img[440][400], vid(440, 400));
+        $display("---- label (above object at y=100..115, x=100..355) ----");
         // 「紅_正方形_距離34.6cm」: 格 0 紅, 1 _, 2..4 正方形, 5 _, 6..7 距離, 8..13 "34.6cm", 14..15 空
         // 有字的格: 背景黑、文字紅
         tpx = 0;
         for (i = 100; i < 356; i = i + 1)
             if ((i - 100) / 16 < 14)
-                for (j = 102; j < 118; j = j + 1)
+                for (j = 100; j < 116; j = j + 1)
                     if (img[i][j] == 24'hFF2020) tpx = tpx + 1;
                     else if (img[i][j] != 24'h000000) begin
                         if (errors < 20) $display("FAIL label px (%0d,%0d) = %h", i, j, img[i][j]);
@@ -177,24 +231,24 @@ module tb_hdmi;
             if (i != 1 && i != 5)
                 for (j = 0; j < 16; j = j + 1)
                     for (tpx = 0; tpx < 16; tpx = tpx + 1)
-                        if ((img[100 + i*16 + tpx][102 + j] == 24'hFF2020) !==
+                        if ((img[100 + i*16 + tpx][100 + j] == 24'hFF2020) !==
                             exp_cjk(i == 0 ? 0 : i <= 4 ? i + 2 : i + 7, j, tpx)) begin
                             if (errors < 20) $display("FAIL cjk cell %0d (%0d,%0d)", i, tpx, j);
                             errors = errors + 1;
                         end
         tpx = 0;
-        chk("'_' cell 1 row7", img[100 + 1*16 + 6][102 + 15], 24'hFF2020);
-        chk("'_' cell 1 row0", img[100 + 1*16 + 6][102], 24'h000000);
-        chk("'_' cell 5 row7", img[100 + 5*16 + 6][102 + 14], 24'hFF2020);
-        chk("cell 14 transparent", img[100 + 14*16 + 6][110], vid(100 + 14*16 + 6, 110));
-        chk("'3' row0 x+3", img[100 + 8*16 + 3][102], 24'h000000);
-        chk("'3' row0 x+4", img[100 + 8*16 + 4][102], 24'hFF2020);
-        chk("'3' row0 x+11", img[100 + 8*16 + 11][103], 24'hFF2020);
-        chk("'.' cell 10 row5 x+6", img[100 + 10*16 + 6][102 + 10], 24'hFF2020);
-        chk("'c' row2 x+4", img[100 + 12*16 + 4][102 + 4], 24'hFF2020);
-        chk("'m' row2 x+2", img[100 + 13*16 + 2][102 + 4], 24'hFF2020);
+        chk("'_' cell 1 row7", img[100 + 1*16 + 6][100 + 15], 24'hFF2020);
+        chk("'_' cell 1 row0", img[100 + 1*16 + 6][100], 24'h000000);
+        chk("'_' cell 5 row7", img[100 + 5*16 + 6][100 + 14], 24'hFF2020);
+        chk("cell 14 transparent", img[100 + 14*16 + 6][108], vid(100 + 14*16 + 6, 108));
+        chk("'3' row0 x+3", img[100 + 8*16 + 3][100], 24'h000000);
+        chk("'3' row0 x+4", img[100 + 8*16 + 4][100], 24'hFF2020);
+        chk("'3' row0 x+11", img[100 + 8*16 + 11][101], 24'hFF2020);
+        chk("'.' cell 10 row5 x+6", img[100 + 10*16 + 6][100 + 10], 24'hFF2020);
+        chk("'c' row2 x+4", img[100 + 12*16 + 4][100 + 4], 24'hFF2020);
+        chk("'m' row2 x+2", img[100 + 13*16 + 2][100 + 4], 24'hFF2020);
         // ASCII 畫出整個標籤，方便目視
-        for (j = 102; j < 118; j = j + 1) begin
+        for (j = 100; j < 116; j = j + 1) begin
             $write("     ");
             for (i = 100; i < 356; i = i + 1) $write("%s", img[i][j] == 24'hFF2020 ? "#" : ".");
             $write("\n");

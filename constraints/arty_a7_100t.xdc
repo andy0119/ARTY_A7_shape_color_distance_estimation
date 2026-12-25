@@ -79,9 +79,9 @@ set_property -dict { PACKAGE_PIN J15 IOSTANDARD LVCMOS33 SLEW FAST DRIVE 16 } [g
 ## PCLK 可能在 JC2 (map 1 時為 JC8)，兩者都不是時脈專用腳，經 LUT 選擇後進 BUFG
 set_property CLOCK_DEDICATED_ROUTE FALSE [get_nets -of_objects [get_pins u_pclk_bufg/I]]
 
-## PCLK 上限抓 50 MHz (實際頻率會印在 UART INFO 的 PCLK=)；兩個候選腳同一時間只會用一個
-create_clock -name cam_pclk_a -period 20.000 [get_ports {jc[1]}]
-create_clock -name cam_pclk_b -period 20.000 [get_ports {jc[5]}]
+## PCLK 用 40 MHz 檢查，相機實際是 28 MHz (會印在 UART INFO 的 PCLK=)，留 40% 以上的餘裕；兩個候選腳同一時間只會用一個
+create_clock -name cam_pclk_a -period 25.000 [get_ports {jc[1]}]
+create_clock -name cam_pclk_b -period 25.000 [get_ports {jc[5]}]
 set_clock_groups -logically_exclusive -group [get_clocks cam_pclk_a] -group [get_clocks cam_pclk_b]
 
 ## 各時脈域之間都已用 toggle 同步器 / 準靜態訊號處理

@@ -1,6 +1,7 @@
 build/
 vivado/
 xsim.dir/
+sim/out/
 .Xil/
 clockInfo.txt
 dfx_runtime.txt
@@ -10,3 +11,4 @@ __pycache__/
 *.pb
 *.wdb
 *.log
+accuracy_*.md

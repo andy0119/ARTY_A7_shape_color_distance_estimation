@@ -6,17 +6,18 @@
 //       -> 形狀 (方 S / 長方 R / 圓 C / 三角 T) + 距離 D = K / (w - e) (含立體側面補償)
 //  結果: HDMI 即時畫面 + 中文標籤、UART 921600 文字輸出、LED 指示、快照影像 (160x120) 傾印到 PC
 //
-//  HDMI (PMOD-HDMI 插 JB): 640x480 即時畫面 + 四色外框 + 形狀/距離標籤
+//  HDMI (PMOD-HDMI 插 JB): 640x480 即時畫面 + 沿著物體邊緣的四色輪廓線 + 形狀/距離標籤
 //  SW[0]   HDMI 正負端對調 (預設 0 = JB1-4 正端，已實測可用；換別片板子沒畫面時再切)
 //  SW[1]   1 = 除錯: UART 的 W/H/X/Y 改成形狀特徵 f/o/g/a (%)，N 改成測距用邊長
 //  SW[2]   0 = 立體方塊側面補償 (預設), 1 = 平的紙片，不做補償
-//  SW[3]   快照 / HDMI 畫面中把偵測到的像素標成洋紅色
+//  SW[3]   快照 / HDMI 畫面中把偵測到的像素標成洋紅色，輪廓線換成長方形外框
 //  BTN0 快照   BTN1 校正 (任一方塊放在 CAL_DIST_MM 處，取畫面中最大的)
 //  BTN2 重新初始化相機   BTN3 顯示資訊
-//  UART 指令: s 快照, c 校正, C 第二點校正 (2 * CAL_DIST_MM 處), r 重新初始化, i 資訊, t/T 門檻 -/+8, m/M 色差 -/+8
+//  UART 指令: s 快照, c 校正, C 第二點校正 (2 * CAL_DIST_MM 處), r 重新初始化, i 資訊, t/T 門檻 -/+8, m/M 色差 -/+8,
+//             P/p 相機測試彩條 開/關, w 錄相機訊號 (給 tools/signal_check.py 用)
 //  LED0..3 = 偵測到 紅 / 綠 / 藍 / 黃 方塊 (任一個)
 //  RGB LD0: 藍 = 初始化中, 綠 = 相機 OK, 紅 = 讀不到相機 / SCCB 錯誤 / 超過 1 秒沒有影像
-//  超過 1 秒沒有影像時，清掉所有物體 (不會停在舊的距離)，HDMI 影像換成深藍色
+//  超過 1 秒沒有影像時，清掉所有物體 (不會停在舊的距離)，HDMI 影像換成深藍色；3 秒後自動重新初始化相機
 // ===========================================================================
 module top #(
     parameter integer SYS_HZ       = 100_000_000,
@@ -27,7 +28,7 @@ module top #(
     parameter integer EDGE_OFS_X100 = 0,        // 邊緣偏差 e (1/100 像素)，可填入 INFO 的 OFS 值
     parameter integer STAT_EVERY   = 3,
     parameter [7:0]   TH_INIT      = 8'd96,
-    parameter [7:0]   MARGIN_INIT  = 8'd24      // TH = 最低飽和度 (/256)，MG = 最低彩度 (max-min)
+    parameter [7:0]   MARGIN_INIT  = 8'd16      // TH = 最低飽和度 (/256)，MG = 最低彩度 (max-min)
 )(
     input  wire       clk100,
     input  wire       ck_rst_n,
@@ -75,8 +76,9 @@ module top #(
         .Q(xq_b), .C(clk_xclk), .CE(1'b1), .D1(1'b1), .D2(1'b0), .R(1'b0), .S(1'b0));
 
     wire scl_drv, sda_oe;
-    assign jc[5] = (!map_sel)                  ? xq_a : 1'bz;   // map0: JC8 = XCLK
-    assign jc[1] = ( map_sel)                  ? xq_b : 1'bz;   // map1: JC2 = XCLK
+    wire xclk_en;
+    assign jc[5] = (!map_sel && xclk_en)       ? xq_a : 1'bz;   // map0: JC8 = XCLK
+    assign jc[1] = ( map_sel && xclk_en)       ? xq_b : 1'bz;   // map1: JC2 = XCLK
     // SCL / SDA 都是開汲極: 只拉低或放開，靠相機板上的上拉電阻
     //   jc[3]: map0 = SCL, map1 = SDA      jc[7]: map0 = SDA, map1 = SCL
     assign jc[3] = ((!map_sel && !scl_drv) || ( map_sel && sda_oe)) ? 1'b0 : 1'bz;
@@ -130,6 +132,11 @@ module top #(
     wire cmd_cal2  = rx_v && rx_d == "C";
     wire cmd_reinit= bp[2] | (rx_v && rx_d == "r");
     wire cmd_info  = bp[3] | (rx_v && rx_d == "i");
+    wire cmd_wave  = rx_v && rx_d == "w";       // 錄相機訊號
+    reg  bars;                                  // P / p: 相機測試彩條 開 / 關
+    always @(posedge clk)
+        if (rst) bars <= 1'b0;
+        else if (rx_v && (rx_d == "P" || rx_d == "p")) bars <= (rx_d == "P");
 
     reg [7:0] th, margin;
     always @(posedge clk) begin
@@ -150,10 +157,12 @@ module top #(
     wire        init_done;
     wire [15:0] chip_id;
     wire [7:0]  sccb_err, id_tries;
+    reg         live;               // 影像正在送 (收到過影格，而且 1 秒內還有)
+    reg         auto_init;          // 影像中斷太久，自動重新初始化
 
     // 此相機板沒有 RESET / PWDN 腳，cam_rst_n / cam_pwdn 不接出
     ov5640_ctrl #(.SYS_HZ(SYS_HZ), .SCCB_HZ(50_000)) u_ctrl (
-        .clk(clk), .rst(rst), .restart(cmd_reinit),
+        .clk(clk), .rst(rst), .restart(cmd_reinit | auto_init), .live(live), .bars(bars), .xclk_en(xclk_en),
         .cam_rst_n(), .cam_pwdn(),
         .scl(scl_drv), .sda_oe(sda_oe), .sda_in(sda_in),
         .init_done(init_done), .chip_id(chip_id), .err_cnt(sccb_err),
@@ -169,7 +178,7 @@ module top #(
         .pix_valid(pv), .pix_data(pd), .x(px), .y(py),
         .frame_sync(fsync), .frame_w(fw), .frame_h(fh));
 
-    wire        s1_v;
+    wire        s1_v, s1_fs;
     wire [3:0]  s1_m;
     wire [15:0] s1_p;
     wire [10:0] s1_x, s1_y;
@@ -180,10 +189,10 @@ module top #(
     wire [NOBJ*20-1:0] r_hull, r_oct;
     wire [NOBJ*12-1:0] r_asym, r_dp, r_dm;
 
-    color_detect #(.NS(NS), .MIN_RUN(4), .MIN_PIX(300)) u_det (
+    color_detect #(.NS(NS), .MIN_RUN(4), .MIN_PIX(200)) u_det (
         .clk(pclk), .rst(prst), .pix_valid(pv), .pix(pd), .x(px), .y(py), .frame_sync(fsync),
         .th(th), .margin(margin),
-        .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m),
+        .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m), .s1_sync(s1_fs),
         .res_valid(r_valid), .res_xmin(r_xmin), .res_xmax(r_xmax),
         .res_ymin(r_ymin), .res_ymax(r_ymax), .res_cnt(r_cnt), .res_dp(r_dp), .res_dm(r_dm), .res_hull(r_hull), .res_oct(r_oct), .res_asym(r_asym), .res_tgl(r_tgl));
 
@@ -195,16 +204,19 @@ module top #(
     snapshot_buf u_snap (
         .pclk(pclk), .prst(prst),
         .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(|s1_m),
-        .frame_sync(fsync), .overlay(sw[3]),
+        .frame_sync(s1_fs), .overlay(sw[3]),
         .req_tgl(snap_req_tgl), .done_tgl(snap_done_tgl),
         .clk_sys(clk), .rd_addr(img_addr), .rd_data(img_data));
 
-    // HDMI 畫面緩衝 (320x240 RGB565)
-    wire [16:0] fb_addr;
-    wire [15:0] fb_data;
+    // HDMI 畫面緩衝 (640x480，顏色每 2x2 共用) 與輪廓線
+    wire [9:0]  fb_x, fb_y;
+    wire [23:0] fb_rgb;
+    wire        fb_line;
+    wire [1:0]  fb_lcol;
     hdmi_fb u_fb (
-        .pclk(pclk), .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(|s1_m),
-        .overlay(sw[3]), .clk_pix(clk_pix), .rd_addr(fb_addr), .rd_data(fb_data));
+        .pclk(pclk), .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m),
+        .overlay(sw[3]), .clk_pix(clk_pix), .rd_x(fb_x), .rd_y(fb_y),
+        .rd_rgb(fb_rgb), .rd_line(fb_line), .rd_lcol(fb_lcol));
 
     // PCLK 頻率量測用: PCLK/16 方波
     reg [3:0] pdiv = 4'd0;
@@ -223,11 +235,12 @@ module top #(
     wire snap_new = snap_s[2] ^ snap_s[1];
     wire pdiv_re  = pdiv_s[1] & ~pdiv_s[2];
 
-    reg  [NOBJ-1:0]    o_valid;
-    reg  [NOBJ*11-1:0] o_xmin, o_xmax, o_ymin, o_ymax;
-    reg  [NOBJ*20-1:0] o_cnt;
-    reg  [NOBJ*20-1:0] o_hull, o_oct;
-    reg  [NOBJ*12-1:0] o_asym, o_dp, o_dm;
+    // 排好編號的物體 (同一個物體在每張影像都是同一個編號)
+    wire [NOBJ-1:0]    o_valid, o_same;
+    wire [NOBJ*11-1:0] o_xmin, o_xmax, o_ymin, o_ymax;
+    wire [NOBJ*20-1:0] o_cnt;
+    wire [NOBJ*20-1:0] o_hull, o_oct;
+    wire [NOBJ*12-1:0] o_asym, o_dp, o_dm;
     reg  [10:0] o_fw, o_fh;
     // 超過 1 秒沒有新影格 -> no_sig，清掉物體並重算一次 (讓距離、標籤、報告都變成沒有物體)
     reg  [27:0] sig_cnt;
@@ -239,32 +252,56 @@ module top #(
         else sig_cnt <= sig_cnt + 28'd1;
     end
     wire        sig_lost = no_sig && !no_sig_d;
-    // 等寬高 / 中心打完暫存器再開始算形狀，算完 (shp_done) 才算距離
-    reg  [2:0]  res_dly;
-    wire        res_go, shp_busy;
-    wire        shp_start = res_dly[2];
+    // 初始化成功之後影像中斷 3 秒 (例如接觸不良、相機瞬間斷電)，相機的設定已經不見了 -> 自動重新初始化
+    reg  [1:0]  lost;
+    wire        sec_tick;
     always @(posedge clk) begin
-        res_dly <= {res_dly[1:0], res_new | sig_lost};
-        if (rst || sig_lost) o_valid <= {NOBJ{1'b0}};
-        else if (res_new) begin       // 偵測結果在整個影格期間都穩定
-            o_valid <= r_valid;
-            o_xmin <= r_xmin; o_xmax <= r_xmax;
-            o_ymin <= r_ymin; o_ymax <= r_ymax;
-            o_cnt  <= r_cnt;
-            o_dp   <= r_dp;   o_dm   <= r_dm;
-            o_hull <= r_hull;
-            o_oct  <= r_oct;
-            o_asym <= r_asym;
-            o_fw   <= fw;     o_fh   <= fh;
+        if (rst || no_sig) live <= 1'b0;
+        else if (res_new)  live <= 1'b1;
+        auto_init <= 1'b0;
+        if (rst || !no_sig || !init_done) lost <= 2'd0;
+        else if (sec_tick) begin lost <= lost + 2'd1; auto_init <= (lost == 2'd2); end
+    end
+    // 偵測結果 (r_*，相機時脈域，整個影格期間都穩定) 先整批存進 c_* -> 排編號 -> 等寬高 / 中心打完暫存器 -> 算形狀 -> 算距離
+    // 12 個物體約 0.15 ms。還沒算完又來一張 (VSYNC 有雜訊) 就不收，計算中的資料才不會被換掉
+    reg                cap, cap_go, cap_clr;
+    reg  [NOBJ-1:0]    c_valid;
+    reg  [NOBJ*11-1:0] c_xmin, c_xmax, c_ymin, c_ymax;
+    reg  [NOBJ*96-1:0] c_pay;
+    reg  [2:0]  res_dly;
+    wire        mat_busy, mat_done, res_go, shp_busy, dist_idle;
+    wire        shp_start = res_dly[2];
+    wire        calc_busy = cap || cap_go || mat_busy || mat_done || (|res_dly) || shp_busy || !dist_idle;
+    wire [NOBJ*96-1:0] r_pay, o_pay;
+    always @(posedge clk) begin
+        res_dly <= {res_dly[1:0], mat_done};
+        cap     <= res_new && !calc_busy && !rst;
+        cap_go  <= cap || sig_lost;
+        cap_clr <= sig_lost;
+        if (cap) begin
+            c_valid <= r_valid; c_xmin <= r_xmin; c_xmax <= r_xmax; c_ymin <= r_ymin; c_ymax <= r_ymax; c_pay <= r_pay;
+            o_fw <= fw; o_fh <= fh;
         end
     end
+    genvar c;
+    generate
+        for (c = 0; c < NOBJ; c = c + 1) begin : g_pay
+            assign r_pay[c*96 +: 96] = {r_cnt[c*20 +: 20], r_hull[c*20 +: 20], r_oct[c*20 +: 20], r_dp[c*12 +: 12], r_dm[c*12 +: 12], r_asym[c*12 +: 12]};
+            assign {o_cnt[c*20 +: 20], o_hull[c*20 +: 20], o_oct[c*20 +: 20], o_dp[c*12 +: 12], o_dm[c*12 +: 12], o_asym[c*12 +: 12]} = o_pay[c*96 +: 96];
+        end
+    endgenerate
+    obj_match #(.NC(4), .NS(NS), .PW(96)) u_match (
+        .clk(clk), .rst(rst), .start(cap_go), .clear(cap_clr),
+        .i_valid(c_valid), .i_x0(c_xmin), .i_x1(c_xmax), .i_y0(c_ymin), .i_y1(c_ymax), .i_pay(c_pay),
+        .o_valid(o_valid), .o_x0(o_xmin), .o_x1(o_xmax), .o_y0(o_ymin), .o_y1(o_ymax), .o_pay(o_pay),
+        .same(o_same), .busy(mat_busy), .done(mat_done));
 
     // 每色外框寬高 / 中心 / 形狀 (都打一級暫存器，切短時序路徑)
     reg  [NOBJ*11-1:0] o_w, o_h, o_cx, o_cy;
     wire [NOBJ*15-1:0] o_meas;          // 邊長 (像素 * 16)
     wire [NOBJ*8-1:0]  o_shape;
     wire [NOBJ*28-1:0] o_dbg;
-    genvar c;
+    wire [NOBJ-1:0]    o_fresh;         // 邊長不能和以前的平均
     generate
         for (c = 0; c < NOBJ; c = c + 1) begin : g_obj
             wire [10:0] x0 = o_xmin[c*11 +: 11], x1 = o_xmax[c*11 +: 11];
@@ -284,21 +321,21 @@ module top #(
     always @(posedge clk) flat_s <= {flat_s[0], sw[2]};   // SW2 往上: 平的紙片，不做側面補償
     shape_multi #(.N(NOBJ), .F_PX(FOCAL_PX)) u_shape (
         .clk(clk), .rst(rst), .start(shp_start), .comp(~flat_s[1]),
-        .valid(o_valid), .w(o_w), .h(o_h), .cx(o_cx), .cy(o_cy),
+        .valid(o_valid), .same(o_same), .w(o_w), .h(o_h), .cx(o_cx), .cy(o_cy),
         .cnt(o_hull), .dp(o_dp), .dm(o_dm), .oct(o_oct), .asym(o_asym),
-        .shape(o_shape), .size(o_meas), .dbg(o_dbg), .busy(shp_busy), .done(res_go));
+        .shape(o_shape), .size(o_meas), .dbg(o_dbg), .fresh(o_fresh), .busy(shp_busy), .done(res_go));
 
     // ------------------------------------------------------------------ 測距 (四色)
     wire [NOBJ*20-1:0] dist_mm;
     wire [NOBJ-1:0]    dist_valid;
-    wire               dist_upd, dist_idle;
+    wire               dist_upd;
     wire [31:0]        k_fx;
     wire signed [20:0] e_ofs;           // 邊緣偏差 (像素 * 256)
 
     distance_multi #(.N(NOBJ), .CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX),
                      .EDGE_OFS_X100(EDGE_OFS_X100)) u_dist (
         .clk(clk), .rst(rst), .new_res(res_go), .valid(o_valid),
-        .meas_px(o_meas), .calibrate(cmd_cal), .calibrate2(cmd_cal2),
+        .meas_px(o_meas), .fresh(o_fresh), .calibrate(cmd_cal), .calibrate2(cmd_cal2),
         .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dist_upd), .idle(dist_idle));
 
     // ------------------------------------------------------------------ 量測統計: FPS / PCLK
@@ -309,12 +346,13 @@ module top #(
     reg [19:0] pclk_khz;
     reg [9:0]  fcnt;
     reg [19:0] fps;
-    reg        sec_tick;
+    reg        sec_p;
+    assign     sec_tick = sec_p;
     always @(posedge clk) begin
         if (rst) begin
-            ms_cnt <= 0; ms_in_s <= 0; pcnt <= 0; pclk_khz <= 0; fcnt <= 0; fps <= 0; sec_tick <= 0;
+            ms_cnt <= 0; ms_in_s <= 0; pcnt <= 0; pclk_khz <= 0; fcnt <= 0; fps <= 0; sec_p <= 0;
         end else begin
-            sec_tick <= 1'b0;
+            sec_p <= 1'b0;
             if (res_new) fcnt <= fcnt + 10'd1;
             if (ms_cnt == ONE_MS - 1) begin
                 ms_cnt   <= 0;
@@ -322,7 +360,7 @@ module top #(
                 pcnt     <= pdiv_re ? 16'd1 : 16'd0;
                 if (ms_in_s == 10'd999) begin
                     ms_in_s <= 0; fps <= {10'd0, fcnt} + (res_new ? 20'd1 : 20'd0);
-                    fcnt <= 0; sec_tick <= 1'b1;
+                    fcnt <= 0; sec_p <= 1'b1;
                 end else ms_in_s <= ms_in_s + 10'd1;
             end else begin
                 ms_cnt <= ms_cnt + 1;
@@ -357,19 +395,21 @@ module top #(
     // 欄位編號與 tools/gen_tables.py 的樣板對應
     //   物體 o 佔 7 欄 (起點 o*7): 距離 寬 高 中心X 中心Y 像素數 形狀字元
     //   84 起為系統資訊
-    localparam integer NF = NOBJ * 7 + 14;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] dbg_s;       // SW1 往上: 除錯，改印形狀特徵
+    always @(posedge clk) dbg_s <= {dbg_s[0], sw[1]};
+    localparam integer NF = NOBJ * 7 + 15;
     wire [NOBJ*7*20-1:0] obj_fields;
     generate
         for (c = 0; c < NOBJ; c = c + 1) begin : g_fld
             assign obj_fields[(c*7+0)*20 +: 20] = dist_valid[c] ? dist_mm[c*20 +: 20] : 20'd0;
             // SW1 = 1 除錯模式: W=f% H=o% X=g% Y=a% (形狀特徵)，N=測距用的邊長 (像素)
             wire [27:0] db = o_dbg[c*28 +: 28];
-            assign obj_fields[(c*7+1)*20 +: 20] = sw[1] ? {13'd0, db[6:0]}   : {9'd0, o_w [c*11 +: 11]};
-            assign obj_fields[(c*7+2)*20 +: 20] = sw[1] ? {13'd0, db[13:7]}  : {9'd0, o_h [c*11 +: 11]};
-            assign obj_fields[(c*7+3)*20 +: 20] = sw[1] ? {13'd0, db[20:14]} : {9'd0, o_cx[c*11 +: 11]};
-            assign obj_fields[(c*7+4)*20 +: 20] = sw[1] ? {13'd0, db[27:21]} : {9'd0, o_cy[c*11 +: 11]};
+            assign obj_fields[(c*7+1)*20 +: 20] = dbg_s[1] ? {13'd0, db[6:0]}   : {9'd0, o_w [c*11 +: 11]};
+            assign obj_fields[(c*7+2)*20 +: 20] = dbg_s[1] ? {13'd0, db[13:7]}  : {9'd0, o_h [c*11 +: 11]};
+            assign obj_fields[(c*7+3)*20 +: 20] = dbg_s[1] ? {13'd0, db[20:14]} : {9'd0, o_cx[c*11 +: 11]};
+            assign obj_fields[(c*7+4)*20 +: 20] = dbg_s[1] ? {13'd0, db[27:21]} : {9'd0, o_cy[c*11 +: 11]};
             assign obj_fields[(c*7+5)*20 +: 20] = !o_valid[c] ? 20'd0 :
-                                                  sw[1] ? {9'd0, o_meas[c*15+4 +: 11]} : o_cnt[c*20 +: 20];
+                                                  dbg_s[1] ? {9'd0, o_meas[c*15+4 +: 11]} : o_cnt[c*20 +: 20];
             assign obj_fields[(c*7+6)*20 +: 20] = {12'd0, o_shape[c*8 +: 8]};
         end
     endgenerate
@@ -381,7 +421,11 @@ module top #(
         ofs_x100 <= (ofs_abs * 5'd25 + 25'd32) >> 6;
     end
 
+    wire [7:0] temp;                        // 晶片溫度
+    chip_temp #(.SYS_HZ(SYS_HZ)) u_temp (.clk(clk), .rst(rst), .temp(temp));
+
     wire [NF*20-1:0] fields = {
+        {12'd0, temp},                      // 98
         ofs_x100,                           // 97
         {12'd0, e_ofs[20] ? "-" : "+"},      // 96
         {12'd0, id_tries},                  // 95
@@ -402,10 +446,18 @@ module top #(
     wire       tx_valid, tx_busy;
     wire [7:0] tx_data;
 
+    // 錄相機訊號 (Issue 4: 沒有示波器也能檢查 PCLK 和資料的相對時間、排線有沒有接好)
+    wire       wav_done;
+    wire [7:0] wav_data;
+    sig_probe #(.WAIT(SYS_HZ / 20)) u_probe (
+        .clk(clk), .rst(rst), .req(cmd_wave), .map_sel(map_sel),
+        .jc_i({jc[6], jc[5], jc[2], jc[1]}), .jd_i(jd),
+        .done(wav_done), .rd_addr(img_addr[11:0]), .rd_data(wav_data));
+
     report #(.NF(NF)) u_rep (
         .clk(clk), .rst(rst), .fields(fields),
-        .req_stat(req_stat), .req_info(sec_tick | cmd_info), .req_boot(req_boot), .req_img(snap_new),
-        .img_addr(img_addr), .img_data(img_data),
+        .req_stat(req_stat), .req_info(sec_tick | cmd_info), .req_boot(req_boot), .req_img(snap_new), .req_wav(wav_done),
+        .img_addr(img_addr), .img_data(img_data), .wav_data(wav_data),
         .tx_valid(tx_valid), .tx_data(tx_data), .tx_busy(tx_busy));
 
     uart_tx #(.DIV(UART_DIV)) u_tx (.clk(clk), .rst(rst), .valid(tx_valid), .data(tx_data),
@@ -418,7 +470,7 @@ module top #(
     // 從收到新影格到距離、BCD 都算完之前不更新標籤，避免新外框配到舊距離
     reg [9:0] ov_wait;
     always @(posedge clk)
-        if (rst || res_new || sig_lost || (|res_dly) || shp_busy || !dist_idle) ov_wait <= 10'd1023;
+        if (rst || res_new || sig_lost || calc_busy) ov_wait <= 10'd1023;
         else if (ov_wait != 10'd0) ov_wait <= ov_wait - 10'd1;
 
     ovl_prep #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_ovl (
@@ -436,7 +488,7 @@ module top #(
 
     hdmi_out #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_hdmi (
         .clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(hrst_sh[3]),
-        .fb_addr(fb_addr), .fb_data(fb_data),
+        .fb_x(fb_x), .fb_y(fb_y), .fb_rgb(fb_rgb), .fb_line(fb_line), .fb_lcol(fb_lcol), .rect(sw[3]),
         .ov_in(ov_bus), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
         .swap(~sw[0]), .no_sig(no_sig), .jb(jb));   // 實測: JB1-4 是正端，SW0 = 0 即正確
 

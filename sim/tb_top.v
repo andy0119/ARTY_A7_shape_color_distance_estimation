@@ -2,7 +2,8 @@
 // ---------------------------------------------------------------------------
 // tb_top : 整顆 top，從相機腳位送影像、從 UART 腳位下指令 (需要 sim/xilinx_stubs.v)
 //   畫面: 轉 30 度的紅色長方形 (80x40)、藍色正方形 (46x46)、橘色方塊 (不該被認出來)
-//   檢查: 形狀、距離、兩點校正指令、INFO 的 OFS、相機停止輸出後清掉結果並亮紅燈
+//   檢查: 形狀、距離、輪廓線、兩點校正指令、INFO 的 OFS、相機停止輸出後清掉結果並亮紅燈、
+//         計算途中 VSYNC 又來一次
 //   (相機的 SCCB 沒有模擬，init_done / 晶片 ID 用 force 給)
 // ---------------------------------------------------------------------------
 module tb_top;
@@ -27,7 +28,7 @@ module tb_top;
     task frame;
         begin
             @(negedge pclk) vs = 1; repeat (400) @(negedge pclk); vs = 0; repeat (100) @(negedge pclk);
-            for (j = 0; j < 130; j = j + 1) begin
+            for (j = 0; j < 104; j = j + 1) begin
                 for (i = 0; i < 640; i = i + 1) begin
                     u = (i - 150.3) * 0.8660 + (j - 60.2) * 0.5; q = (j - 60.2) * 0.8660 - (i - 150.3) * 0.5;
                     p = (u >= -40 && u < 40 && q >= -20 && q < 20)       ? {5'd24, 6'd4,  5'd5} :
@@ -65,6 +66,17 @@ module tb_top;
         chk("blue dist (46 px)", dut.dist_mm[6*20 +: 20], 297, 303);
         chk("frame width", dut.o_fw, 640, 640);
         chk("led", led, 4'b0101, 4'b0101);
+        // 輪廓線存在 (x+5, y+5) 的位址: 藍色方塊上緣 y = 40，線在 37、38；橘色方塊上緣 y = 30，不該有線
+        i = 0; j = 0; k = 0;
+        for (b = 315; b < 341; b = b + 1) begin
+            i = i + dut.u_fb.u_y.g_b[6].mem[42*640 + b - 24576][8] + dut.u_fb.u_y.g_b[6].mem[43*640 + b - 24576][8];
+            j = j + dut.u_fb.u_y.g_b[6].mem[41*640 + b - 24576][8] + dut.u_fb.u_y.g_b[6].mem[44*640 + b - 24576][8];
+            k = k + (dut.u_fb.u_lc.g_b[0].mem[10*160 + b/4] == 2'd2);
+        end
+        chk("outline above blue block", i, 52, 52); chk("outline is 2 px wide", j, 0, 0); chk("outline colour is blue", k, 26, 26);
+        i = 0;
+        for (b = 465; b < 500; b = b + 1) for (j = 32; j < 35; j = j + 1) i = i + dut.u_fb.u_y.g_b[5].mem[j*640 + b - 20480][8];
+        chk("no outline on orange block", i, 0, 0);
         chk("no red led", dut.led0_r, 0, 0);
         // 兩點校正: 30 cm 看到 48 px、60 cm 看到 25 px -> e = 2 px、K = 300*46
         force dut.u_dist.amax_r = 20'd12288; #100 send("c"); #2000 chk("K after c", dut.k_fx >> 4, 14400, 14400);
@@ -80,6 +92,12 @@ module tb_top;
         i = 0; j = 0; repeat (32) @(posedge clk) begin i = i + lr; j = j + lg; end
         chk("lost: red led", i, 1, 32); chk("lost: green led off", j, 0, 0);
         pon = 1; frame; frame; chk("recovered", dut.o_valid[0], 1, 1); chk("recovered: signal ok", dut.no_sig, 0, 0);
+        // 換張訊號有雜訊: 上一張還在計算時 VSYNC 又來一次 (中間沒有影像)，算到一半的結果不能被清掉
+        @(negedge pclk) vs = 1; repeat (400) @(negedge pclk); vs = 0;
+        wait (dut.shp_busy); @(negedge pclk) vs = 1; repeat (20) @(negedge pclk); vs = 0;
+        wait (dut.dist_upd); repeat (2000) @(negedge pclk);
+        chk("VSYNC twice: red kept", dut.o_valid[0] && dut.dist_valid[0], 1, 1); chk("VSYNC twice: red dist", dut.dist_mm[19:0], 350, 376);          // 前面校正過: 13800 / (40 - 2) = 363
+        chk("VSYNC twice: blue kept", dut.o_valid[6] && dut.dist_valid[6], 1, 1); chk("VSYNC twice: blue dist", dut.dist_mm[6*20 +: 20], 311, 317);  // 13800 / (46 - 2) = 314
         if (errors == 0) $display("PASS"); else $display("FAILED with %0d errors", errors);
         $finish;
     end

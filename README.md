@@ -39,13 +39,15 @@
      ```powershell
      vivado -mode batch -source scripts/program.tcl
      ```
+     如果顯示找不到 `vivado`，把它換成完整路徑，例如 `& "C:\AMDDesignTools\2025.2\Vivado\bin\vivado.bat"`（依你安裝的位置和版本）。
      有自己編譯過（`build/` 裡有 `.bit`）就會燒自己編的，否則燒 `bitstream/` 裡附的；執行時會印出用的是哪一個。
+   - **注意**：`bitstream/` 裡附的還是 12/06 的舊版，沒有完整 640×480 畫面、貼著邊緣的框和 60 cm 校正；新版在板子上測過後才會換上。要用新功能，請先照下面「自行編譯」產生 `build/` 裡的檔案。
 5. 燒錄完成後序列埠會印出：
    ```
    == Arty A7 + OV5640 color block distance meter ==
-   INFO F=0640x0480 FPS=015 PCLK=28000kHz K=013800 TH=096 MG=024 INIT=1 ID=5640 ERR=000 MAP=0 TRY=001 OFS=+0000
+   INFO F=0640x0480 FPS=015 PCLK=28000kHz K=013800 TH=096 MG=016 INIT=1 ID=5640 ERR=000 MAP=0 TRY=001 TEMP=042 OFS=+0000
    ```
-   看到 `ID=5640`、`ERR=000`、`FPS` 不為 0，且 HDMI 有畫面，就是正常。最後沒有 `OFS=` 表示燒到的是舊版，沒有第二點校正。
+   看到 `ID=5640`、`ERR=000`、`FPS` 不為 0，且 HDMI 有畫面，就是正常。最後沒有 `OFS=` 表示燒到的是舊版，沒有第二點校正。`TEMP=` 是 FPGA 晶片的溫度（攝氏），上限是 85 度，正常使用不會接近。
 
 > 板子斷電後設定會消失，每次開機都要重新燒錄。不想每次燒的話，可以寫進板上的 Flash（會覆蓋 Flash 原本的內容，JP1 要插著才會從 Flash 開機）：
 >
@@ -58,11 +60,11 @@
 ## 4. 量測
 
 1. 把方塊**正面朝向鏡頭**放在畫面中（在畫面內轉任何角度都可以）。
-2. HDMI 畫面上每個方塊會出現同顏色的外框，上方標籤顯示「顏色_形狀_距離」。
+2. HDMI 畫面（640×480）上，每個物體會沿著邊緣畫一圈同顏色的線，圓形就是圓框、轉斜的方塊就是斜框；旁邊的標籤顯示「顏色_形狀_距離」，位置會自動避開別的標籤和物體。認不出形狀時只顯示「顏色_未知」，不顯示距離。（最上面的照片是舊版，框還是長方形。）
 3. 板上標示 LD4～LD7 的四顆燈，分別在偵測到紅 / 綠 / 藍 / 黃時亮起。
 4. RGB 燈 LD0：藍 = 初始化中，綠 = 相機正常，紅 = 讀不到相機、相機設定失敗，或超過 1 秒沒有影像。
 
-可以量的距離大約到 **80 cm**，再遠方塊會小於 300 像素，被當成雜點濾掉。長方形以**短邊** 2 cm 計算距離。
+可以量的距離，2 cm 方塊大約到 **95 cm**、圓形約 85 cm、三角形約 60 cm；再遠就會小於 200 像素，被當成雜點濾掉。越遠，形狀越容易認錯。長方形以**短邊** 2 cm 計算距離。
 
 ### 校正（第一次使用或換了方塊大小時）
 
@@ -90,14 +92,15 @@
 | SW0 | HDMI 正負端對調（預設放下；沒畫面時再切） |
 | SW1 | 往上 = 除錯模式（序列埠改輸出形狀特徵值） |
 | SW2 | 放下 = 立體方塊（預設，相機垂直往下看，會扣掉露出來的側面）；往上 = 平的彩色紙片 |
-| SW3 | 往上 = 把判定為目標的像素塗成洋紅色（調門檻用） |
+| SW3 | 往上 = 把判定為目標的像素塗成洋紅色（調門檻用），輪廓線換成長方形外框 |
 | BTN0 / `s` | 快照（160x120 影像傳到電腦） |
 | BTN1 / `c` | 校正 |
 | `C` | 第二點校正（60 cm） |
 | BTN2 / `r` | 重新初始化相機 |
 | BTN3 / `i` | 印出 INFO |
 | `t` / `T` | 飽和度門檻 TH −8 / +8（預設 96） |
-| `m` / `M` | 彩度門檻 MG −8 / +8（預設 24） |
+| `m` / `M` | 彩度門檻 MG −8 / +8（預設 16） |
+| `P` / `p` | 相機改送測試彩條 / 恢復正常畫面 |
 
 ### 調整顏色門檻
 
@@ -117,23 +120,43 @@ G1:C D=00300 W=046 H=046 X=450 Y=240 N=001662 | G2:- ... | G3:- ...
 
 | 欄位 | 意義 |
 |---|---|
-| `R1`～`R3` | 紅色第 1～3 個物體（`G` 綠、`B` 藍、`Y` 黃） |
+| `R1`～`R3` | 紅色第 1～3 個物體（`G` 綠、`B` 藍、`Y` 黃）；同一個物體的編號不會變 |
 | 冒號後 | 形狀：`S` 正方形、`R` 長方形、`C` 圓形、`T` 三角形、`?` 無法判斷、`-` 沒偵測到 |
-| `D` | 距離（mm） |
+| `D` | 距離（mm），`?` 的時候是 0 |
 | `W` / `H` | 外框寬、高（像素） |
 | `X` / `Y` | 中心位置（像素） |
 | `N` | 像素數 |
+
+相機雜訊造成的誤判不會馬上顯示出來：形狀要多 5 張影像判斷不同才會換（剛出現的物體是 3 張）。距離會和前幾張平均，單張差 1/4 以上的不採用；連續 4 張都往同一邊差 3% 以上就是方塊移動了，直接換成新的距離（15 FPS 時約 0.3 秒）。
 
 ### 電腦端檢視工具（選用）
 
 可以看到快照，以及每個方塊的外框、形狀與距離：
 
 ```powershell
-pip install pyserial numpy matplotlib
-python tools/dist_viewer.py COMX --auto
+python -m pip install pyserial numpy matplotlib
+python tools/dist_viewer.py --auto
 ```
 
-使用前要先關掉 PuTTY，否則序列埠會被佔住。
+第一行只要做一次。使用前要先關掉 PuTTY，否則序列埠會被佔住。程式會自動找板子的序列埠；找不到時在指令後面加上編號，例如 `python tools/dist_viewer.py COM4 --auto`。
+
+### 實測距離準不準（選用）
+
+```powershell
+python tools/accuracy_test.py
+```
+
+畫面裡只放一個方塊，輸入鏡頭到方塊正面（朝向鏡頭那一面）的實際距離（例如 `30`，單位 cm），錄 5 秒後會印出平均距離、誤差、標籤換了幾次。輸入 `q` 結束，結果存成 `accuracy_日期_時間.md`，可以直接貼到 GitHub Issue。
+
+### 檢查相機訊號（不需要示波器）
+
+畫面有雜點、顏色不對、時好時壞，或換了排線、相機模組時，可以讓 FPGA 把相機的訊號錄下來給電腦分析：
+
+```powershell
+python tools/signal_check.py
+```
+
+大約 5 秒（HDMI 會短暫出現彩條），會印出 PCLK 頻率、每條資料線在 PCLK 下降緣之後幾 ns 變化、FPGA 取樣時還有多少餘裕，以及哪一條線沒有訊號、在 Pmod 的第幾腳。最後一行是「結果: 正常」就沒問題。
 
 ## 7. 安全關閉
 
@@ -147,7 +170,8 @@ python tools/dist_viewer.py COMX --auto
 | 狀況 | 處理方式 |
 |---|---|
 | `ID=FFFF` 且 `TRY` 一直增加 | 相機沒插好：斷電後重新插緊 JC + JD |
-| HDMI 影像變成整片深藍色、LD0 亮紅燈，或 `PCLK=0`、`FPS=000` | 相機沒有輸出影像：按 BTN2 重新初始化，不行就斷電重插 |
+| HDMI 影像變成整片深藍色、LD0 亮紅燈，或 `PCLK=0`、`FPS=000` | 相機沒有輸出影像：3 秒後會自動重新初始化，也可以按 BTN2；一直沒恢復就斷電重插 |
+| 畫面有雜點、顏色不對、時好時壞 | 用上面的「檢查相機訊號」看是哪一條線的問題，斷電後重新插緊 |
 | HDMI 沒畫面 | 確認模組插在 JB、螢幕輸入源正確，再切 SW0 試試 |
 | 序列埠沒有文字 | 確認 COM 號碼與鮑率 921600；按 BTN3 印出 INFO |
 | 方塊抓不到或抓不完整 | 依「調整顏色門檻」降低門檻；避免強光反射 |
@@ -164,26 +188,27 @@ python tools/dist_viewer.py COMX --auto
 vivado -mode batch -source scripts/build.tcl
 ```
 
-產出 `build/arty_ov5640_distance.bit`；時序沒過會直接報錯，不產生 `.bit`。專案請放在短一點的路徑（例如桌面），路徑太長 Vivado 會失敗。想用 GUI 的話，在 Vivado Tcl Console 執行 `source scripts/create_project.tcl`。
+產出 `build/arty_ov5640_distance.bit`；時序沒過會直接報錯，不產生 `.bit`。同資料夾的 `power.rpt` 是預估耗電與晶片溫度（用環境 40 度、沒有風的偏嚴條件估算，上限 85 度）。專案請放在短一點的路徑（例如桌面），路徑太長 Vivado 會失敗。想用 GUI 的話，在 Vivado Tcl Console 執行 `source scripts/create_project.tcl`。
 
 ### 模擬（選用）
 
-`sim/tb_*.v` 都會自動判定並印出 `PASS`。用 Vivado 內建的模擬器執行，例如 `tb_shape`：
+用 Vivado 內建的模擬器，不用接板子。一次跑完全部（約 3～5 分鐘），最後會列出每個測試有沒有通過：
 
 ```powershell
-xvlog -i rtl -i sim (Get-ChildItem rtl/*.v).FullName sim/xilinx_stubs.v sim/tb_shape.v
+python sim/run_all.py
 ```
-```powershell
-xelab tb_shape -s tb_shape
-```
-```powershell
-xsim tb_shape -R
-```
+
+只跑其中一個時，把名稱加在後面，例如 `python sim/run_all.py tb_shape`。`tb_probe` 需要先 `python -m pip install numpy`。
 
 | 測試 | 內容 |
 |---|---|
 | `tb_top` | 整顆設計：相機腳位 → 辨識 → 校正指令 → 斷線處理 |
 | `tb_shape` | 各種形狀、旋轉角度、距離、位置（資料由 `tools/gen_shape_vectors.py` 產生） |
-| `tb_tracker` | 雜物過多、斜放相鄰、貼邊的物體，以及顏色範圍 |
+| `tb_tracker` | 雜物過多、斜放相鄰、貼邊、很多點沒認出來的物體，以及顏色範圍 |
 | `tb_distance` | 15～70 cm 測距與兩點校正 |
-| `tb_pipeline` / `tb_hdmi` / `tb_report` | 影像擷取到距離 / HDMI 輸出 / 序列埠文字 |
+| `tb_steady` | 數字和標籤穩不穩：並排同色物體的編號、形狀忽方忽圓、單張抓壞、拿走再放新的 |
+| `tb_fb` | 640×480 畫面緩衝與輪廓線，整張逐點比對 |
+| `tb_label` | 標籤位置：不互相蓋住、不會一直跳動 |
+| `tb_camera` | 接上相機模型（`sim/ov5640_model.v`）從上電開始跑：兩種插法、接觸不良、斷電恢復 |
+| `tb_probe` | 錄相機訊號，核對 `tools/signal_check.py` 算出來的時間和模擬裡設定的一樣 |
+| `tb_pipeline` / `tb_hdmi` / `tb_report` / `tb_temp` | 影像擷取到距離 / HDMI 輸出 / 序列埠文字 / 晶片溫度換算 |

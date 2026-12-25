@@ -97,7 +97,7 @@ OV5640_REGS = [
 #    +0 距離mm  +1 寬px  +2 高px  +3 中心X  +4 中心Y  +5 像素數  +6 形狀字元
 #  84 K  85 TH  86 MARGIN  87 晶片ID  88 SCCB錯誤  89 影格寬  90 影格高
 #  91 FPS  92 PCLK kHz  93 初始化完成  94 腳位接法  95 讀 ID 嘗試次數
-#  96 邊緣偏差正負號  97 邊緣偏差 (1/100 像素)
+#  96 邊緣偏差正負號  97 邊緣偏差 (1/100 像素)  98 晶片溫度 (攝氏)
 # ("d", 欄位, 位數) 十進位 / ("x", 欄位, 位數) 十六進位 / ("c", 欄位) 欄位值當字元
 # ---------------------------------------------------------------------------
 NS = 3          # 每色物體數
@@ -132,10 +132,12 @@ TEMPLATES = {
                " MG=", ("d", SYS + 2, 3), " INIT=", ("d", SYS + 9, 1),
                " ID=", ("x", SYS + 3, 4), " ERR=", ("d", SYS + 4, 3),
                " MAP=", ("d", SYS + 10, 1), " TRY=", ("d", SYS + 11, 3),
+               " TEMP=", ("d", SYS + 14, 3),
                " OFS=", ("c", SYS + 12), ("d", SYS + 13, 4), "\r\n"],
     "T_BOOT": ["\r\n== Arty A7 + OV5640 color block distance meter ==\r\n"],
     "T_IMGHDR": ["IMG 160 120\r\n"],
     "T_IMGEND": ["\r\nEND\r\n"],
+    "T_WAVHDR": ["WAV 2048\r\n"],                       # 後面接 4096 byte (rtl/sig_probe.v)，再接 T_IMGEND
 }
 
 
@@ -159,9 +161,9 @@ def gen_tpl():
     out = ["// 自動產生 (tools/gen_tables.py)，請勿手動修改"]
     names = list(TEMPLATES)
     for n, name in enumerate(names):
-        out.append(f"localparam [2:0] {name} = 3'd{n};")
-    assert len(names) <= 8
-    out += ["function [13:0] tpl_rom;", "    input [2:0] t;", "    input [7:0] i;",
+        out.append(f"localparam [3:0] {name} = 4'd{n};")
+    assert len(names) <= 16
+    out += ["function [13:0] tpl_rom;", "    input [3:0] t;", "    input [7:0] i;",
             "    begin", "        tpl_rom = 14'h1800;", "        case ({t, i})"]
     for n, name in enumerate(names):
         entries = []
@@ -181,7 +183,7 @@ def gen_tpl():
         entries.append(3 << 11)
         assert len(entries) <= 256, (name, len(entries))
         for i, e in enumerate(entries):
-            out.append(f"            {{3'd{n}, 8'd{i}}}: tpl_rom = 14'h{e:04X};")
+            out.append(f"            {{4'd{n}, 8'd{i}}}: tpl_rom = 14'h{e:04X};")
     out += ["            default: tpl_rom = 14'h1800;", "        endcase", "    end",
             "endfunction", ""]
     (ROOT / "rtl" / "report_tpl.vh").write_text("\n".join(out), encoding="utf-8")

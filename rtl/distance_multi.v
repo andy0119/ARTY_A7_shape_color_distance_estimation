@@ -4,7 +4,10 @@
 //
 //      距離 D = f_px * W_mm / (w_px - e) = K / (w_px - e)
 //
-//   w_px : 每個物體的邊長像素數 (輸入 4 bit 小數)，各自做 1/8 指數平滑 (8 bit 小數)
+//   w_px : 每個物體的邊長像素數 (輸入 4 bit 小數)，各自做平滑 (8 bit 小數)
+//          新的一張佔的比重: 剛出現或剛移動過依序是 1/2、1/4、1/4，之後都是 1/8 (很快到位，靜止後又很穩)
+//          連續 MOVE 張都往同一邊差超過 1/32，就是方塊移動了，直接採用新的
+//          差超過 1/4 的不平均進去 (單張抓壞的影像不會讓距離跳一下)
 //   e    : 邊緣固定偏差 (像素)。色彩門檻會讓輪廓固定多抓或少抓一點，近處影響小，
 //          越遠佔的比例越大，所以只校正一點時，離校正點越遠越不準
 //   K    : 所有方塊一樣大，共用一個校正常數 (以 k_fx = K*16 儲存)
@@ -22,13 +25,15 @@ module distance_multi #(
     parameter integer CAL_DIST_MM  = 300,
     parameter integer OBJ_WIDTH_MM = 20,
     parameter integer FOCAL_PX     = 554,
-    parameter integer EDGE_OFS_X100 = 0       // e 的預設值 (1/100 像素，可為負)
+    parameter integer EDGE_OFS_X100 = 0,      // e 的預設值 (1/100 像素，可為負)
+    parameter integer MOVE         = 4        // 1..4
 )(
     input  wire           clk,
     input  wire           rst,
     input  wire           new_res,      // 每影格一次
     input  wire [N-1:0]   valid,
     input  wire [N*15-1:0] meas_px,     // 每個物體 15 bit (像素 * 16)
+    input  wire [N-1:0]   fresh,        // 換了物體或形狀: 不和以前的平均
     input  wire           calibrate,    // 第一點 (CAL_DIST_MM)
     input  wire           calibrate2,   // 第二點 (2 * CAL_DIST_MM)
     output reg  [N*20-1:0] dist_mm,     // 每個物體 20 bit
@@ -42,7 +47,7 @@ module distance_multi #(
     localparam signed [20:0] OFS_DEFAULT = EDGE_OFS_X100 * 256 / 100;
 
     localparam [2:0] S_IDLE = 3'd0, S_UPD = 3'd1, S_START = 3'd2,
-                     S_DIV  = 3'd3, S_OUT = 3'd4, S_NEXT  = 3'd5, S_SEL = 3'd6;
+                     S_DIV  = 3'd3, S_OUT = 3'd4, S_NEXT  = 3'd5, S_SEL = 3'd6, S_DIF = 3'd7;
 
     reg  [19:0] avg [0:N-1];         // 像素 * 256
     reg  [N-1:0] have;
@@ -55,17 +60,23 @@ module distance_multi #(
 
     assign idle = (st == S_IDLE) && !new_res;
 
-    // S_SEL 先把第 ch 個物體的量測值與平均值存起來 (切短時序路徑)
+    // S_SEL 先把第 ch 個物體的量測值與平均值存起來，S_DIF 算差多少 (切短時序路徑)
     reg  [14:0] m;
     reg  [19:0] avg_c;
-    reg         v_c;
-    wire [21:0] avg_step = {3'd0, m, 4'd0} - {2'b00, avg_c};   // 有號
-    wire [20:0] rem_sh   = {rem[19:0], num[31]};
-    // 尺寸突然差超過 1/4 (換了物體或快速移動) -> 不平滑，直接採用新值
-    wire [20:0] m16      = {2'd0, m, 4'd0};
-    wire [20:0] a_hi     = {1'b0, avg_c} + {3'd0, avg_c[19:2]};
-    wire [20:0] a_lo     = {1'b0, avg_c} - {3'd0, avg_c[19:2]};
-    wire        jump     = (m16 > a_hi) || (m16 < a_lo);
+    reg         v_c, f_c, h_c;
+    reg  [1:0]  mc [0:N-1];          // 已經連續幾張往同一邊差超過 1/32
+    reg  [N-1:0] md;                 // 往哪一邊 (1 = 變小)
+    reg  [1:0]  ac [0:N-1];          // 重新開始之後平均過幾次 (最多記到 3)
+    reg  [1:0]  mc_c, ac_c;
+    reg         md_c;
+    wire [20:0] m16  = {2'd0, m, 4'd0};
+    wire [20:0] a_c  = {1'b0, avg_c};
+    reg  signed [21:0] step;         // 新的 - 平均
+    reg         far, jump;           // 差超過 1/32、1/4
+    wire [1:0]  n_c  = (md_c == step[21]) ? mc_c : 2'd0;
+    wire        take = !h_c || f_c || (far && n_c == MOVE - 1);
+    wire signed [21:0] part = (ac_c == 2'd0) ? step >>> 1 : (ac_c == 2'd3) ? step >>> 3 : step >>> 2;
+    wire [20:0] rem_sh = {rem[19:0], num[31]};
 
     // ---- 校正用: 循序掃描找畫面中最大的物體
     reg  [4:0]  sc;
@@ -108,8 +119,8 @@ module distance_multi #(
     integer k;
     always @(posedge clk) begin
         if (rst) begin
-            for (k = 0; k < N; k = k + 1) avg[k] <= 20'd0;
-            have <= {N{1'b0}}; st <= S_IDLE; ch <= 5'd0; i <= 6'd0;
+            for (k = 0; k < N; k = k + 1) begin avg[k] <= 20'd0; mc[k] <= 2'd0; ac[k] <= 2'd0; end
+            have <= {N{1'b0}}; md <= {N{1'b0}}; st <= S_IDLE; ch <= 5'd0; i <= 6'd0;
             num <= 32'd0; quo <= 32'd0; rem <= 21'd0; den <= 20'd1;
             dist_mm <= {N*20{1'b0}}; dist_valid <= {N{1'b0}}; k_fx <= K_DEFAULT_FX; ofs <= OFS_DEFAULT; upd <= 1'b0;
         end else begin
@@ -126,16 +137,33 @@ module distance_multi #(
                     m     <= meas_px[ch*15 +: 15];
                     avg_c <= avg[ch];
                     v_c   <= valid[ch];
-                    st    <= S_UPD;
+                    f_c   <= fresh[ch];
+                    h_c   <= have[ch];
+                    mc_c  <= mc[ch]; md_c <= md[ch]; ac_c <= ac[ch];
+                    st    <= S_DIF;
+                end
+                S_DIF: begin
+                    step <= $signed({1'b0, m16}) - $signed({1'b0, a_c});
+                    far  <= (m16 > a_c + (a_c >> 5)) || (m16 < a_c - (a_c >> 5));
+                    jump <= (m16 > a_c + (a_c >> 2)) || (m16 < a_c - (a_c >> 2));
+                    st   <= S_UPD;
                 end
                 S_UPD: begin
                     if (v_c && m != 15'd0) begin
-                        if (!have[ch] || jump) avg[ch] <= {1'b0, m, 4'd0};
-                        else           avg[ch] <= avg_c + {avg_step[21], avg_step[21:3]};
+                        if (take) begin avg[ch] <= m16[19:0]; ac[ch] <= 2'd0; mc[ch] <= 2'd0; end
+                        else begin
+                            mc[ch] <= far ? n_c + 2'd1 : 2'd0;
+                            md[ch] <= step[21];
+                            if (!jump) begin
+                                avg[ch] <= avg_c + part[19:0];
+                                if (ac_c != 2'd3) ac[ch] <= ac_c + 2'd1;
+                            end
+                        end
                         have[ch] <= 1'b1;
                         st <= S_START;
                     end else begin
                         have[ch] <= 1'b0;
+                        mc[ch] <= 2'd0;
                         dist_valid[ch] <= 1'b0;
                         st <= S_NEXT;
                     end

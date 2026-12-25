@@ -2,8 +2,8 @@
 // ---------------------------------------------------------------------------
 // color_detect : 同時追蹤 紅 / 綠 / 藍 / 黃 四種顏色 (每色最多 NS 個物體)
 //
-//  第 1 級: RGB565 -> RGB888，依「色相 + 飽和度」判斷像素屬於哪個顏色 (不看絕對亮度，
-//           暗的純色方塊也抓得到)
+//  第 1 級: color_mask 產生每個像素的顏色遮罩 (平滑 -> 分類 -> 補點 -> 修邊，細節見該檔)
+//           依「色相 + 飽和度」判斷像素屬於哪個顏色 (不看絕對亮度，暗的純色方塊也抓得到)
 //           C = max - min (彩度)；需要 C >= margin 且 C/max >= th/256 (排除白、灰、淡色)
 //           色相用「中間值 - 最小值」佔 C 的比例表示 (0 = 純色，1 = 兩色各半)，單位 1/16:
 //           紅: R 最大，偏橘 <= HUE_R_Y，偏洋紅 <= HUE_R_M     (色相約 -22 ~ 15 度)
@@ -21,7 +21,7 @@
 module color_detect #(
     parameter integer NS      = 3,
     parameter integer MIN_RUN = 4,
-    parameter integer MIN_PIX = 300,
+    parameter integer MIN_PIX = 200,
     parameter integer HUE_R_Y = 4,
     parameter integer HUE_R_M = 6,
     parameter integer HUE_Y   = 7,
@@ -38,12 +38,13 @@ module color_detect #(
     input  wire        frame_sync,
     input  wire [7:0]  th,
     input  wire [7:0]  margin,
-    // 第 1 級輸出 (給快照緩衝)
-    output reg         s1_valid,
-    output reg  [15:0] s1_pix,
-    output reg  [10:0] s1_x,
-    output reg  [10:0] s1_y,
-    output reg  [3:0]  s1_match,
+    // 像素與它的顏色 (給快照緩衝與 HDMI)，比輸入晚 6 列 6 點
+    output wire        s1_valid,
+    output wire [15:0] s1_pix,
+    output wire [10:0] s1_x,
+    output wire [10:0] s1_y,
+    output wire [3:0]  s1_match,
+    output wire        s1_sync,      // 跟著延遲的 frame_sync
     // 影格結果
     output wire [4*NS-1:0]    res_valid,
     output wire [4*NS*11-1:0] res_xmin,
@@ -58,45 +59,12 @@ module color_detect #(
     output wire [4*NS*12-1:0] res_asym,
     output reg         res_tgl
 );
-    // ---- 第 1 級 ----------------------------------------------------------
-    wire [7:0] r8 = {pix[15:11], pix[15:13]};
-    wire [7:0] g8 = {pix[10:5],  pix[10:9]};
-    wire [7:0] b8 = {pix[4:0],   pix[4:2]};
-    wire [8:0] r9 = {1'b0, r8};
-    wire [8:0] g9 = {1'b0, g8};
-    wire [8:0] b9 = {1'b0, b8};
-    wire [8:0] m9 = {1'b0, margin};
-
-    wire [7:0]  mx  = (r8 >= g8) ? ((r8 >= b8) ? r8 : b8) : ((g8 >= b8) ? g8 : b8);
-    wire [7:0]  mn  = (r8 <= g8) ? ((r8 <= b8) ? r8 : b8) : ((g8 <= b8) ? g8 : b8);
-    wire [7:0]  cr  = mx - mn;
-    wire [15:0] th_mx = th * mx;
-    wire        sat_ok = (cr >= margin) && ({cr, 8'd0} >= th_mx) && (cr != 8'd0);
-    // d16 <= k * C  等同  d / C <= k/16
-    wire [11:0] r_hi = {mx - r8, 4'd0}, g_hi = {mx - g8, 4'd0};      // 離最大值多遠
-    wire [11:0] r_lo = {r8 - mn, 4'd0}, g_lo = {g8 - mn, 4'd0}, b_lo = {b8 - mn, 4'd0};   // 比最小值高多少
-    wire [11:0] k_ry = cr * HUE_R_Y, k_rm = cr * HUE_R_M, k_y = cr * HUE_Y;
-    wire [11:0] k_gc = cr * HUE_G_C, k_bc = cr * HUE_B_C, k_bm = cr * HUE_B_M;
-    wire        yel = (r_hi <= k_y) && (g_hi <= k_y);
-
-    wire m_yellow = sat_ok && yel;
-    wire m_red    = sat_ok && !yel && (r8 == mx) && (g_lo <= k_ry) && (b_lo <= k_rm);
-    wire m_green  = sat_ok && !yel && (g8 == mx) && (r8 != mx) && (b_lo <= k_gc);
-    wire m_blue   = sat_ok && (b8 == mx) && (r8 != mx) && (g8 != mx) && (g_lo <= k_bc) && (r_lo <= k_bm);
-
-    always @(posedge clk or posedge rst) begin
-        if (rst) begin
-            s1_valid <= 1'b0; s1_pix <= 16'h0; s1_x <= 11'd0; s1_y <= 11'd0; s1_match <= 4'd0;
-        end else begin
-            s1_valid <= pix_valid;
-            if (pix_valid) begin
-                s1_pix   <= pix;
-                s1_x     <= x;
-                s1_y     <= y;
-                s1_match <= {m_yellow, m_blue, m_green, m_red};
-            end
-        end
-    end
+    // ---- 第 1 級：顏色遮罩 (座標、frame_sync 與像素一起延遲) -------------
+    color_mask #(.HUE_R_Y(HUE_R_Y), .HUE_R_M(HUE_R_M), .HUE_Y(HUE_Y),
+                 .HUE_G_C(HUE_G_C), .HUE_B_C(HUE_B_C), .HUE_B_M(HUE_B_M)) u_mask (
+        .clk(clk), .rst(rst), .valid(pix_valid), .pix(pix), .x(x), .y(y), .frame_sync(frame_sync),
+        .th(th), .margin(margin),
+        .o_valid(s1_valid), .o_pix(s1_pix), .o_x(s1_x), .o_y(s1_y), .o_m(s1_match), .o_sync(s1_sync));
 
     // ---- 第 2 級：四個連通區域追蹤器 --------------------------------------
     reg  [3:0] got;                     // 哪幾色已結算完
@@ -107,7 +75,7 @@ module color_detect #(
             blob_tracker #(.NS(NS), .MIN_RUN(MIN_RUN), .MIN_PIX(MIN_PIX)) u_trk (
                 .clk(clk), .rst(rst),
                 .valid(s1_valid), .x(s1_x), .y(s1_y), .match(s1_match[c]),
-                .frame_sync(frame_sync),
+                .frame_sync(s1_sync),
                 .res_valid(res_valid[c*NS +: NS]),
                 .res_xmin(res_xmin[c*NS*11 +: NS*11]), .res_xmax(res_xmax[c*NS*11 +: NS*11]),
                 .res_ymin(res_ymin[c*NS*11 +: NS*11]), .res_ymax(res_ymax[c*NS*11 +: NS*11]),
@@ -124,7 +92,8 @@ module color_detect #(
     always @(posedge clk or posedge rst) begin
         if (rst) begin
             res_tgl <= 1'b0; got <= 4'd0;
-        end else if ((got | upd) == 4'hF) begin
+        end else if (s1_sync) got <= 4'd0;           // 兩個 frame_sync 靠太近時，四色仍然對齊
+        else if ((got | upd) == 4'hF) begin
             res_tgl <= ~res_tgl; got <= 4'd0;
         end else got <= got | upd;
     end

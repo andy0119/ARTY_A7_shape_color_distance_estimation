@@ -21,7 +21,7 @@ module tb_distance;
 
     wire [39:0] dist; wire [1:0] dv; wire upd; wire [31:0] k_fx; wire signed [20:0] ofs;
     distance_multi #(.N(2), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (
-        .clk(clk), .rst(rst), .new_res(new_res), .valid(2'b11), .meas_px({size, size}),
+        .clk(clk), .rst(rst), .new_res(new_res), .valid(2'b11), .meas_px({size, size}), .fresh(2'b00),
         .calibrate(cal), .calibrate2(cal2), .dist_mm(dist), .dist_valid(dv), .k_fx(k_fx), .ofs(ofs), .upd(upd), .idle());
 
     integer errors = 0, e, z, i, before;
