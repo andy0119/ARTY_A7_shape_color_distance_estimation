@@ -159,7 +159,7 @@ function Test-Board($sp, $st) {
     else { Say "[!] 板子上跑的是舊版。請重新下載專案，再執行 burn.bat。" Red; $ok = $false }
     if ($f.ID -ne "5640") { Say "[!] 相機沒有回應 (ID=$($f.ID))。請先拔掉 USB 斷電，確認相機模組插在 JC + JD、有插到底，再重來。" Red; $ok = $false }
     elseif (-not $good) { Say "[!] 相機有回應，但沒有送影像 (FPS=0)。按板子上的 BTN2 重新初始化；還是不行就斷電重插。" Red; $ok = $false }
-    else { Say "[OK] 相機: 正常，每秒 $([int]$f.FPS) 張影像 (螢幕沒有畫面的話，把板子上的 SW0 往上撥)" Green }
+    else { Say "[OK] 相機: 正常，每秒 $([int]$f.FPS) 張影像 (螢幕沒有畫面的話，先確認 SW0 往下，再檢查 HDMI 線和輸入源)" Green }
     if ($f.ERR -ne "000") { Say "[!] 相機有設定沒有寫成功 (ERR=$($f.ERR))。按 BTN2 重新初始化，再看一次。" Yellow }
     if ($f.ContainsKey("TEMP") -and [int]$f.TEMP -gt 0) {
         $t = [int]$f.TEMP
