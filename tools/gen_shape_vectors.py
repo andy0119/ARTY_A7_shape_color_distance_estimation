@@ -3,8 +3,8 @@
 產生 sim/shape_vectors.vh (給 sim/tb_shape.v 用的測試資料)，只需要標準函式庫:
   python tools/gen_shape_vectors.py
 
-把 2 cm 的正方形、長方形 (30/40/60 x 20)、圓形、三角形，以各種距離、位置、旋轉角度用針孔模型
-投影到 640x480，再算出 blob_tracker 會給的特徵。平面 (高 0) 與立體 (高 20 mm) 各一組。
+把 2 cm 的正方形、長方形 (30/40/60 x 20)、圓形、三角形 (底 35 x 高 20)，以各種距離、位置、旋轉角度
+用針孔模型投影到 640x480，再算出 blob_tracker 會給的特徵。平面 (高 0) 與立體 (高 20 mm) 各一組。
 每筆最後附上正確形狀與正確的邊長 (像素 * 16)。
 """
 import math
@@ -37,6 +37,10 @@ def rect(a, b):
     return [(-a / 2, -b / 2), (a / 2, -b / 2), (a / 2, b / 2), (-a / 2, b / 2)]
 
 
+def triangle(a, h):
+    return [(0, -h * 2 / 3), (a / 2, h / 3), (-a / 2, h / 3)]
+
+
 def regular(n, r):
     return [(r * math.sin(2 * math.pi * i / n), -r * math.cos(2 * math.pi * i / n)) for i in range(n)]
 
@@ -64,7 +68,7 @@ def features(poly):
 
 def main():
     shapes = [("S", rect(20, 20)), ("R", rect(30, 20)), ("R", rect(40, 20)), ("R", rect(60, 20)),
-              ("C", regular(72, 10)), ("T", regular(3, 20 / math.sqrt(3)))]
+              ("C", regular(72, 10)), ("T", triangle(35, 20))]
     out = []
     for height in (0, 20):
         for name, base in shapes:

@@ -92,41 +92,24 @@ OV5640_REGS = [
 ]
 
 # ---------------------------------------------------------------------------
-# UART 文字樣板。欄位編號要和 rtl/top.v 的 fields 對應:
-#  物體 o = c*3 + s (c: 0 紅 1 綠 2 藍 3 黃，s: 該色第 0..2 個) 佔 7 欄，起點 o*7:
-#    +0 距離mm  +1 寬px  +2 高px  +3 中心X  +4 中心Y  +5 像素數  +6 形狀字元
-#  84 K  85 TH  86 MARGIN  87 晶片ID  88 SCCB錯誤  89 影格寬  90 影格高
-#  91 FPS  92 PCLK kHz  93 初始化完成  94 腳位接法  95 讀 ID 嘗試次數
-#  96 邊緣偏差正負號  97 邊緣偏差 (1/100 像素)  98 晶片溫度 (攝氏)
-# ("d", 欄位, 位數) 十進位 / ("x", 欄位, 位數) 十六進位 / ("c", 欄位) 欄位值當字元
+# UART 文字樣板。欄位編號:
+#  0~9 正在印的物體 (rtl/report.v 一次放一個):
+#    0 距離mm  1 寬px  2 高px  3 中心X  4 中心Y  5 像素數  6 形狀字元  7 顏色字母  8 編號的十位 (沒有就不印)  9 編號的個位
+#  16 起是系統資訊，和 rtl/top.v 的 fields 對應:
+#    +0 K  +1 TH  +2 MARGIN  +3 晶片ID  +4 SCCB錯誤  +5 影格寬  +6 影格高  +7 FPS  +8 PCLK kHz  +9 初始化完成
+#    +10 腳位接法  +11 讀 ID 嘗試次數  +12 邊緣偏差正負號  +13 邊緣偏差 (1/100 像素)  +14 晶片溫度 (攝氏)
+# ("d", 欄位, 位數) 十進位 / ("x", 欄位, 位數) 十六進位 / ("c", 欄位) 欄位值當字元 (0 = 不印)
 # ---------------------------------------------------------------------------
-NS = 3          # 每色物體數
-SYS = 84        # 系統欄位起點
-
-
-def _obj(label, o):
-    b = o * 7
-    return [label, ("c", b + 6), " D=", ("d", b + 0, 5), " W=", ("d", b + 1, 3),
-            " H=", ("d", b + 2, 3), " X=", ("d", b + 3, 3), " Y=", ("d", b + 4, 3),
-            " N=", ("d", b + 5, 6)]
-
-
-def _color_line(letter, c):
-    out = []
-    for s in range(NS):
-        if s:
-            out.append(" | ")
-        out += _obj(f"{letter}{s + 1}:", c * NS + s)
-    return out + ["\r\n"]
+SYS = 16        # 系統欄位起點
 
 
 TEMPLATES = {
-    # 每色一行 (三個物體)，四行連續送出 (report.v 會從 T_STAT_R 接到 T_STAT_Y)，例如:
-    # R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=... | R3:- ...
-    "T_STAT_R": _color_line("R", 0),
-    "T_STAT_G": _color_line("G", 1),
-    "T_STAT_B": _color_line("B", 2),
-    "T_STAT_Y": _color_line("Y", 3),
+    # 每色一行。每色的 1~3 號一定會印 (沒有物體時形狀是 -，數字都是 0)，4 號以後有物體才印，例如:
+    # R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=... | R3:- ... | R4:S D=...
+    "T_OBJ": [("c", 7), ("c", 8), ("c", 9), ":", ("c", 6), " D=", ("d", 0, 5), " W=", ("d", 1, 3), " H=", ("d", 2, 3),
+              " X=", ("d", 3, 3), " Y=", ("d", 4, 3), " N=", ("d", 5, 6)],
+    "T_SEP": [" | "],
+    "T_EOL": ["\r\n"],
     "T_INFO": ["INFO F=", ("d", SYS + 5, 4), "x", ("d", SYS + 6, 4), " FPS=", ("d", SYS + 7, 3),
                " PCLK=", ("d", SYS + 8, 5), "kHz K=", ("d", SYS + 0, 6), " TH=", ("d", SYS + 1, 3),
                " MG=", ("d", SYS + 2, 3), " INIT=", ("d", SYS + 9, 1),
@@ -178,7 +161,7 @@ def gen_tpl():
                 typ = 1 if kind == "d" else 2
                 for k in range(width):
                     pos = width - 1 - k
-                    assert field < 128
+                    assert field < 32
                     entries.append((typ << 11) | (field << 4) | pos)
         entries.append(3 << 11)
         assert len(entries) <= 256, (name, len(entries))

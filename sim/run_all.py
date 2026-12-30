@@ -26,7 +26,7 @@ ROOT = SIM.parent
 OUT = SIM / "out"
 # 可以拆開同時跑的測試: 名稱 -> (參數檔, 幾部分)
 PARTS = {"tb_camera": ("part.txt", 6), "tb_probe": ("case.txt", 3)}
-SLOW = ["tb_top", "tb_probe", "tb_camera", "tb_hdmi", "tb_fb"]         # 先跑久的，總時間比較短
+SLOW = ["tb_many", "tb_top", "tb_probe", "tb_camera", "tb_hdmi", "tb_fb"]         # 先跑久的，總時間比較短
 
 
 def find_vivado(given):

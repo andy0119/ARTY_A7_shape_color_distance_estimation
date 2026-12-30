@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 // ---------------------------------------------------------------------------
-// distance_multi : N 個物體的單眼測距 (針孔相機模型)
+// distance_multi : 所有物體的單眼測距 (針孔相機模型)
 //
 //      距離 D = f_px * W_mm / (w_px - e) = K / (w_px - e)
 //
@@ -17,11 +17,11 @@
 //          - 第二點 (選用): 再把同一個方塊放到 2 * CAL_DIST_MM 處按第二點校正
 //            由 w1 - e = 2 * (w2 - e) 得 e = 2*w2 - w1，再重算 K
 //            沒做過第一點、w2 >= w1、或 |e| > w1/4 (放錯位置或抓錯物體) 時不採用
-//   每影格依序計算 N 個物體 (一個 32 bit 循序除法器輪流使用)
-//   最大物體以另一個循序掃描器求得，不會產生長的組合邏輯路徑
+//   每影格依序計算每個有物體的位置 (一個 32 bit 循序除法器輪流使用，每個約 45 個時脈)
+//   p 是正在算的位置，meas_px / fresh 是這個位置的資料 (p 換了 3 個時脈之後要保持不變)
+//   平均值和距離放在記憶體裡，busy = 0 時用 rd_p 讀 (下一個時脈有效)
 // ---------------------------------------------------------------------------
 module distance_multi #(
-    parameter integer N            = 12,
     parameter integer CAL_DIST_MM  = 300,
     parameter integer OBJ_WIDTH_MM = 20,
     parameter integer FOCAL_PX     = 554,
@@ -31,44 +31,47 @@ module distance_multi #(
     input  wire           clk,
     input  wire           rst,
     input  wire           new_res,      // 每影格一次
-    input  wire [N-1:0]   valid,
-    input  wire [N*15-1:0] meas_px,     // 每個物體 15 bit (像素 * 16)
-    input  wire [N-1:0]   fresh,        // 換了物體或形狀: 不和以前的平均
+    input  wire [63:0]    valid,        // 物體表的哪些位置有物體
+    output reg  [5:0]     p,
+    input  wire [14:0]    meas_px,      // 邊長 (像素 * 16)
+    input  wire           fresh,        // 換了物體或形狀: 不和以前的平均
     input  wire           calibrate,    // 第一點 (CAL_DIST_MM)
     input  wire           calibrate2,   // 第二點 (2 * CAL_DIST_MM)
-    output reg  [N*20-1:0] dist_mm,     // 每個物體 20 bit
-    output reg  [N-1:0]   dist_valid,
+    input  wire [5:0]     rd_p,
+    output wire [19:0]    dist_mm,
+    output wire           dist_valid,
     output reg  [31:0]    k_fx,
     output reg  signed [20:0] ofs,      // e (像素 * 256)
     output reg            upd,          // 全部算完 (單一週期脈波)
-    output wire           idle
+    output reg            busy
 );
+    `include "low64.vh"
     localparam [31:0] K_DEFAULT_FX = OBJ_WIDTH_MM * FOCAL_PX * 16;
     localparam signed [20:0] OFS_DEFAULT = EDGE_OFS_X100 * 256 / 100;
 
-    localparam [2:0] S_IDLE = 3'd0, S_UPD = 3'd1, S_START = 3'd2,
-                     S_DIV  = 3'd3, S_OUT = 3'd4, S_NEXT  = 3'd5, S_SEL = 3'd6, S_DIF = 3'd7;
-
-    reg  [19:0] avg [0:N-1];         // 像素 * 256
-    reg  [N-1:0] have;
-    reg  [2:0]  st;
-    reg  [4:0]  ch;
+    localparam [3:0] S_IDLE = 4'd0, S_NEXT = 4'd1, S_RD = 4'd2, S_SEL = 4'd3, S_DIF = 4'd4,
+                     S_UPD  = 4'd5, S_START = 4'd6, S_DIV = 4'd7, S_OUT = 4'd8;
+    reg  [3:0]  st;
+    reg  [63:0] left;                // 還沒算的位置
+    reg  [1:0]  w;
     reg  [5:0]  i;
     reg  [31:0] num, quo;
     reg  [20:0] rem;
     reg  [19:0] den;
 
-    assign idle = (st == S_IDLE) && !new_res;
+    // 每個位置記住的東西 {have, mc, md, ac, avg}
+    //   avg 平均 (像素 * 256)   mc 已經連續幾張往同一邊差超過 1/32   md 往哪一邊 (1 = 變小)
+    //   ac  重新開始之後平均過幾次 (最多記到 3)
+    (* ram_style = "distributed" *) reg [25:0] mem [0:63];
+    (* ram_style = "distributed" *) reg [20:0] res [0:63];           // {有沒有距離, 距離}
+    reg  [20:0] res_q;
+    assign {dist_valid, dist_mm} = res_q;
 
-    // S_SEL 先把第 ch 個物體的量測值與平均值存起來，S_DIF 算差多少 (切短時序路徑)
+    // S_SEL 先把這個物體的量測值與平均值存起來，S_DIF 算差多少 (切短時序路徑)
     reg  [14:0] m;
-    reg  [19:0] avg_c;
-    reg         v_c, f_c, h_c;
-    reg  [1:0]  mc [0:N-1];          // 已經連續幾張往同一邊差超過 1/32
-    reg  [N-1:0] md;                 // 往哪一邊 (1 = 變小)
-    reg  [1:0]  ac [0:N-1];          // 重新開始之後平均過幾次 (最多記到 3)
+    reg         f_c, h_c, md_c;
     reg  [1:0]  mc_c, ac_c;
-    reg         md_c;
+    reg  [19:0] avg_c, avg_n;        // 原來的平均、新的平均
     wire [20:0] m16  = {2'd0, m, 4'd0};
     wire [20:0] a_c  = {1'b0, avg_c};
     reg  signed [21:0] step;         // 新的 - 平均
@@ -76,25 +79,20 @@ module distance_multi #(
     wire [1:0]  n_c  = (md_c == step[21]) ? mc_c : 2'd0;
     wire        take = !h_c || f_c || (far && n_c == MOVE - 1);
     wire signed [21:0] part = (ac_c == 2'd0) ? step >>> 1 : (ac_c == 2'd3) ? step >>> 3 : step >>> 2;
+    wire [19:0] avg_u = take ? m16[19:0] : jump ? avg_c : avg_c + part[19:0];
+    wire [1:0]  ac_u  = take ? 2'd0 : (jump || ac_c == 2'd3) ? ac_c : ac_c + 2'd1;
+    wire [1:0]  mc_u  = (take || !far) ? 2'd0 : n_c + 2'd1;
+    wire        md_u  = take ? md_c : step[21];
+    wire        none  = (m == 15'd0);                                // 認不出形狀，沒有邊長
     wire [20:0] rem_sh = {rem[19:0], num[31]};
-
-    // ---- 校正用: 循序掃描找畫面中最大的物體
-    reg  [4:0]  sc;
-    reg  [19:0] run_max, amax_r;
-    wire [19:0] a_sc = have[sc] ? avg[sc] : 20'd0;
     always @(posedge clk) begin
-        if (rst) begin
-            sc <= 5'd0; run_max <= 20'd0; amax_r <= 20'd0;
-        end else if (sc == N - 1) begin
-            amax_r  <= (a_sc > run_max) ? a_sc : run_max;
-            run_max <= 20'd0;
-            sc      <= 5'd0;
-        end else begin
-            if (a_sc > run_max) run_max <= a_sc;
-            sc <= sc + 5'd1;
-        end
+        res_q <= res[rd_p];
+        if (st == S_UPD) mem[p] <= none ? 26'd0 : {1'b1, mc_u, md_u, ac_u, avg_u};
+        if (st == S_OUT || (st == S_UPD && none)) res[p] <= (st == S_OUT) ? {1'b1, (quo > 32'd999999) ? 20'd999999 : quo[19:0]} : 21'd0;
     end
+
     // 校正要求先算好 e 與 w - e，下一個時脈再乘
+    reg  [19:0]       run_max, amax_r;   // 畫面中最大的物體 (邊長的平均)
     reg               cal_p;
     reg  [19:0]       w1;             // 第一點的邊長 (0 = 還沒校正)
     reg  signed [20:0] ofs_p, wk_p;   // 新的 e、第一點的 w1 - e
@@ -114,15 +112,12 @@ module distance_multi #(
             cal_p <= 1'b1; ofs_p <= e2[20:0]; wk_p <= w1_s - e2[20:0];
         end
     end
-    wire signed [21:0] den_s = $signed({2'b00, avg[ch]}) - ofs;    // w - e，至少 1 像素
+    wire signed [21:0] den_s = $signed({2'b00, avg_n}) - ofs;    // w - e，至少 1 像素
 
-    integer k;
     always @(posedge clk) begin
         if (rst) begin
-            for (k = 0; k < N; k = k + 1) begin avg[k] <= 20'd0; mc[k] <= 2'd0; ac[k] <= 2'd0; end
-            have <= {N{1'b0}}; md <= {N{1'b0}}; st <= S_IDLE; ch <= 5'd0; i <= 6'd0;
-            num <= 32'd0; quo <= 32'd0; rem <= 21'd0; den <= 20'd1;
-            dist_mm <= {N*20{1'b0}}; dist_valid <= {N{1'b0}}; k_fx <= K_DEFAULT_FX; ofs <= OFS_DEFAULT; upd <= 1'b0;
+            st <= S_IDLE; busy <= 1'b0; left <= 64'd0; p <= 6'd0; w <= 2'd0; i <= 6'd0; run_max <= 20'd0; amax_r <= 20'd0;
+            num <= 32'd0; quo <= 32'd0; rem <= 21'd0; den <= 20'd1; k_fx <= K_DEFAULT_FX; ofs <= OFS_DEFAULT; upd <= 1'b0;
         end else begin
             upd <= 1'b0;
 
@@ -132,15 +127,14 @@ module distance_multi #(
             end
 
             case (st)
-                S_IDLE: if (new_res) begin ch <= 5'd0; st <= S_SEL; end
+                S_IDLE: if (new_res) begin left <= valid; run_max <= 20'd0; busy <= 1'b1; st <= S_NEXT; end
+                S_NEXT: if (left == 64'd0) begin amax_r <= run_max; upd <= 1'b1; busy <= 1'b0; st <= S_IDLE; end
+                        else begin p <= low64(left); left <= left & (left - 64'd1); w <= 2'd2; st <= S_RD; end
+                S_RD:   begin w <= w - 2'd1; if (w == 2'd0) st <= S_SEL; end           // 等 meas_px / fresh
                 S_SEL: begin
-                    m     <= meas_px[ch*15 +: 15];
-                    avg_c <= avg[ch];
-                    v_c   <= valid[ch];
-                    f_c   <= fresh[ch];
-                    h_c   <= have[ch];
-                    mc_c  <= mc[ch]; md_c <= md[ch]; ac_c <= ac[ch];
-                    st    <= S_DIF;
+                    m <= meas_px; f_c <= fresh;
+                    {h_c, mc_c, md_c, ac_c, avg_c} <= mem[p];
+                    st <= S_DIF;
                 end
                 S_DIF: begin
                     step <= $signed({1'b0, m16}) - $signed({1'b0, a_c});
@@ -148,27 +142,9 @@ module distance_multi #(
                     jump <= (m16 > a_c + (a_c >> 2)) || (m16 < a_c - (a_c >> 2));
                     st   <= S_UPD;
                 end
-                S_UPD: begin
-                    if (v_c && m != 15'd0) begin
-                        if (take) begin avg[ch] <= m16[19:0]; ac[ch] <= 2'd0; mc[ch] <= 2'd0; end
-                        else begin
-                            mc[ch] <= far ? n_c + 2'd1 : 2'd0;
-                            md[ch] <= step[21];
-                            if (!jump) begin
-                                avg[ch] <= avg_c + part[19:0];
-                                if (ac_c != 2'd3) ac[ch] <= ac_c + 2'd1;
-                            end
-                        end
-                        have[ch] <= 1'b1;
-                        st <= S_START;
-                    end else begin
-                        have[ch] <= 1'b0;
-                        mc[ch] <= 2'd0;
-                        dist_valid[ch] <= 1'b0;
-                        st <= S_NEXT;
-                    end
-                end
+                S_UPD: begin avg_n <= avg_u; st <= none ? S_NEXT : S_START; end
                 S_START: begin
+                    if (avg_n > run_max) run_max <= avg_n;
                     num <= k_fx << 4; den <= (den_s < 22'sd256) ? 20'd256 : den_s[19:0]; quo <= 32'd0; rem <= 21'd0; i <= 6'd31;
                     st  <= S_DIV;
                 end
@@ -184,15 +160,7 @@ module distance_multi #(
                     if (i == 6'd0) st <= S_OUT;
                     else i <= i - 6'd1;
                 end
-                S_OUT: begin
-                    dist_mm[ch*20 +: 20] <= (quo > 32'd999999) ? 20'd999999 : quo[19:0];
-                    dist_valid[ch] <= 1'b1;
-                    st <= S_NEXT;
-                end
-                S_NEXT: begin
-                    if (ch == N - 1) begin upd <= 1'b1; st <= S_IDLE; end
-                    else begin ch <= ch + 5'd1; st <= S_SEL; end
-                end
+                S_OUT:   st <= S_NEXT;                                                 // 寫進 res
                 default: st <= S_IDLE;
             endcase
         end

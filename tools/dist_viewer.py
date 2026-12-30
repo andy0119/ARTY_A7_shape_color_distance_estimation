@@ -8,7 +8,7 @@ Arty A7 + OV5640 彩色方塊辨識 / 測距 PC 端檢視工具
   python tools/dist_viewer.py --text          # 只在終端機印出文字
   python tools/dist_viewer.py COM4            # 自己指定序列埠
 
-FPGA 每色輸出一行，每色最多三個物體 (相連的同色像素算一個物體)，例如:
+FPGA 每色輸出一行 (相連的同色像素算一個物體)，1~3 號一定會印，4 號以後有物體才印，四色合計最多 64 個，例如:
   R1:S D=00346 W=080 H=080 X=239 Y=139 N=006400 | R2:R D=00350 ... | R3:- ...
   G1:C ... / B1:T ... / Y1:- ...
   形狀: S 正方形  R 長方形  C 圓形  T 三角形  ? 無法判斷 (距離印 0)  - 沒偵測到
@@ -33,8 +33,7 @@ except ImportError as e:
 IMG_W, IMG_H = 160, 120
 IMG_BYTES = IMG_W * IMG_H
 IMG_TAIL = b"\r\nEND\r\n"     # 快照資料後面固定接這幾個位元組，用來確認中間沒有掉資料
-OBJ_RE = re.compile(r"([RGBY])([1-3]):(.) D=(\d+) W=(\d+) H=(\d+) X=(\d+) Y=(\d+) N=(\d+)")
-KEYS = [c + str(i) for c in "RGBY" for i in (1, 2, 3)]
+OBJ_RE = re.compile(r"([RGBY])(\d{1,2}):(.) D=(\d+) W=(\d+) H=(\d+) X=(\d+) Y=(\d+) N=(\d+)")
 
 COLORS = {"R": ("紅", "red"), "G": ("綠", "lime"), "B": ("藍", "deepskyblue"), "Y": ("黃", "yellow")}
 SHAPES = {"S": "正方形", "R": "長方形", "C": "圓形", "T": "三角形", "?": "未知", "-": ""}
@@ -102,8 +101,9 @@ class Link:
                 continue
             found = OBJ_RE.findall(line)
             if found:
-                with self.lock:
-                    for col, idx, shp, d, w, h, x, y, n in found:   # 每行一色，只更新該色
+                with self.lock:                                     # 每行一色，換掉該色原來的全部物體
+                    self.objs = {k: o for k, o in self.objs.items() if k[0] != found[0][0]}
+                    for col, idx, shp, d, w, h, x, y, n in found:
                         self.objs[col + idx] = dict(color=col, shape=shp, d=int(d), w=int(w), h=int(h),
                                                     x=int(x), y=int(y), n=int(n), valid=shp != "-")
             elif line.startswith("INFO"):
@@ -119,12 +119,10 @@ def caption(o):
 
 
 def describe(objs):
-    parts = []
-    for key in KEYS:
-        o = objs.get(key)
-        if o and o["valid"]:
-            parts.append(caption(o))
-    return "   ".join(parts) if parts else "未偵測到方塊"
+    keys = sorted((k for k, o in objs.items() if o["valid"]), key=lambda k: ("RGBY".index(k[0]), int(k[1:])))
+    if len(keys) > 6:                                               # 太多就只寫數量，每一個的內容看畫面上的標籤
+        return f"共 {len(keys)} 個: " + "  ".join(f"{COLORS[c][0]} {n}" for c in "RGBY" if (n := sum(k[0] == c for k in keys)))
+    return "   ".join(caption(objs[k]) for k in keys) if keys else "未偵測到方塊"
 
 
 def rgb332_to_array(raw):
@@ -148,13 +146,7 @@ def run_gui(link, auto):
     fig, ax = plt.subplots(figsize=(8, 6.8))
     fig.canvas.manager.set_window_title("Arty A7 OV5640 color blocks")
     im = ax.imshow(rgb332_to_array(bytes(IMG_BYTES)), interpolation="nearest")
-    rects, labels = {}, {}
-    for key in KEYS:
-        col = COLORS[key[0]][1]
-        rects[key] = patches.Rectangle((0, 0), 0, 0, fill=False, ec=col, lw=2, visible=False)
-        ax.add_patch(rects[key])
-        labels[key] = ax.text(0, 0, "", color="black", fontsize=9, visible=False,
-                              bbox=dict(facecolor=col, alpha=0.85, pad=1.5, lw=0))
+    rects, labels = {}, {}                             # 'R1' -> 外框、標籤，第一次出現時才建立
     title = ax.set_title("等待資料…")
     info_txt = fig.text(0.01, 0.01, "", fontsize=7, family="monospace")
     ax.set_xticks([]); ax.set_yticks([])
@@ -183,8 +175,13 @@ def run_gui(link, auto):
                 link.send("s"); last_req = time.time()
         if auto and link.running and time.time() - last_req > 2.0:      # 逾時重送
             link.send("s"); last_req = time.time()
-        for key in KEYS:
+        for key in {k for k, o in objs.items() if o["valid"]} | set(rects):
             o = objs.get(key)
+            if key not in rects:
+                col = COLORS[key[0]][1]
+                rects[key] = ax.add_patch(patches.Rectangle((0, 0), 0, 0, fill=False, ec=col, lw=2, visible=False))
+                labels[key] = ax.text(0, 0, "", color="black", fontsize=9, visible=False,
+                                      bbox=dict(facecolor=col, alpha=0.85, pad=1.5, lw=0))
             if o and o["valid"]:
                 x0 = (o["x"] - o["w"] / 2) / 4
                 y0 = (o["y"] - o["h"] / 2) / 4

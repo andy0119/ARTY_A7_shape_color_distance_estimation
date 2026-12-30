@@ -116,7 +116,7 @@ function Update-State($sp, $st) {
             $st.Info = $h; $st.Raw = $line; $st.Infos++; $st.Lines++
         } elseif ($line -match '^([RGBY])1:') {
             $list = @()
-            foreach ($m in [regex]::Matches($line, '([RGBY])(\d):([SRCT?]) D=(\d{5}) W=\d+ H=\d+ X=\d+ Y=\d+ N=(\d{6})')) {
+            foreach ($m in [regex]::Matches($line, '([RGBY])(\d+):([SRCT?]) D=(\d{5}) W=\d+ H=\d+ X=\d+ Y=\d+ N=(\d{6})')) {
                 $list += @{ Color = $m.Groups[1].Value; Shape = $m.Groups[3].Value; Mm = [int]$m.Groups[4].Value; N = [int]$m.Groups[5].Value }
             }
             $st.Obj[$line.Substring(0, 1)] = $list

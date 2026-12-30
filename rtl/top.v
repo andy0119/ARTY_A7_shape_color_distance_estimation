@@ -2,7 +2,7 @@
 // ===========================================================================
 // Arty A7-100T + OV5640 (DVP, Pmod) 彩色方塊辨識 + 單眼測距
 //
-//  相機 -> RGB565 640x480 -> 紅/綠/藍/黃 四色同時分割 -> 每色最多 3 個物體 (連通區域)，各自外框
+//  相機 -> RGB565 640x480 -> 紅/綠/藍/黃 四色同時分割 -> 物體 (連通區域)，四色合計最多 64 個，各自外框
 //       -> 形狀 (方 S / 長方 R / 圓 C / 三角 T) + 距離 D = K / (w - e) (含立體側面補償)
 //  結果: HDMI 即時畫面 + 中文標籤、UART 921600 文字輸出、LED 指示、快照影像 (160x120) 傾印到 PC
 //
@@ -51,8 +51,6 @@ module top #(
     output wire [7:0] jb
 );
     localparam integer UART_DIV = SYS_HZ / BAUD;
-    localparam integer NS   = 3;            // 每色最多物體數
-    localparam integer NOBJ = 4 * NS;       // 物體 o = 顏色*NS + 第幾個
 
     // ------------------------------------------------------------------ 時脈
     wire clk, clk_xclk, locked, clk_pix, clk_ser, locked_hdmi;
@@ -182,19 +180,18 @@ module top #(
     wire [3:0]  s1_m;
     wire [15:0] s1_p;
     wire [10:0] s1_x, s1_y;
-    wire [NOBJ-1:0]    r_valid;
-    wire               r_tgl;
-    wire [NOBJ*11-1:0] r_xmin, r_xmax, r_ymin, r_ymax;
-    wire [NOBJ*20-1:0] r_cnt;
-    wire [NOBJ*20-1:0] r_hull, r_oct;
-    wire [NOBJ*12-1:0] r_asym, r_dp, r_dm;
+    // 偵測結果放在記憶體裡 (整個影格期間都穩定)，系統域用 r_k 選第幾個來讀，讀完回 r_ack
+    wire [6:0]   r_n;
+    wire         r_tgl;
+    reg          r_ack;
+    wire [5:0]   r_k;
+    wire [141:0] r_q;
 
-    color_detect #(.NS(NS), .MIN_RUN(4), .MIN_PIX(200)) u_det (
+    color_detect #(.N(64), .MIN_RUN(4), .MIN_PIX(200)) u_det (
         .clk(pclk), .rst(prst), .pix_valid(pv), .pix(pd), .x(px), .y(py), .frame_sync(fsync),
         .th(th), .margin(margin),
         .s1_valid(s1_v), .s1_pix(s1_p), .s1_x(s1_x), .s1_y(s1_y), .s1_match(s1_m), .s1_sync(s1_fs),
-        .res_valid(r_valid), .res_xmin(r_xmin), .res_xmax(r_xmax),
-        .res_ymin(r_ymin), .res_ymax(r_ymax), .res_cnt(r_cnt), .res_dp(r_dp), .res_dm(r_dm), .res_hull(r_hull), .res_oct(r_oct), .res_asym(r_asym), .res_tgl(r_tgl));
+        .res_n(r_n), .res_tgl(r_tgl), .res_ack(r_ack), .rd_i(r_k), .rd_q(r_q));
 
     reg         snap_req_tgl;
     wire        snap_done_tgl;
@@ -235,12 +232,6 @@ module top #(
     wire snap_new = snap_s[2] ^ snap_s[1];
     wire pdiv_re  = pdiv_s[1] & ~pdiv_s[2];
 
-    // 排好編號的物體 (同一個物體在每張影像都是同一個編號)
-    wire [NOBJ-1:0]    o_valid, o_same;
-    wire [NOBJ*11-1:0] o_xmin, o_xmax, o_ymin, o_ymax;
-    wire [NOBJ*20-1:0] o_cnt;
-    wire [NOBJ*20-1:0] o_hull, o_oct;
-    wire [NOBJ*12-1:0] o_asym, o_dp, o_dm;
     reg  [10:0] o_fw, o_fh;
     // 超過 1 秒沒有新影格 -> no_sig，清掉物體並重算一次 (讓距離、標籤、報告都變成沒有物體)
     reg  [27:0] sig_cnt;
@@ -262,81 +253,66 @@ module top #(
         if (rst || !no_sig || !init_done) lost <= 2'd0;
         else if (sec_tick) begin lost <= lost + 2'd1; auto_init <= (lost == 2'd2); end
     end
-    // 偵測結果 (r_*，相機時脈域，整個影格期間都穩定) 先整批存進 c_* -> 排編號 -> 等寬高 / 中心打完暫存器 -> 算形狀 -> 算距離
-    // 12 個物體約 0.15 ms。還沒算完又來一張 (VSYNC 有雜訊) 就不收，計算中的資料才不會被換掉
-    reg                cap, cap_go, cap_clr;
-    reg  [NOBJ-1:0]    c_valid;
-    reg  [NOBJ*11-1:0] c_xmin, c_xmax, c_ymin, c_ymax;
-    reg  [NOBJ*96-1:0] c_pay;
-    reg  [2:0]  res_dly;
-    wire        mat_busy, mat_done, res_go, shp_busy, dist_idle;
-    wire        shp_start = res_dly[2];
-    wire        calc_busy = cap || cap_go || mat_busy || mat_done || (|res_dly) || shp_busy || !dist_idle;
-    wire [NOBJ*96-1:0] r_pay, o_pay;
+    // 收到一張影像 -> 排編號 (物體存進物體表) -> 算形狀 -> 算距離 -> 依顏色、編號走一遍，把清單送給標籤和文字
+    // 一個物體接一個物體算，每個約 16 us (12 個 0.2 ms，64 個最久約 2.5 ms)。還沒算完又來一張 (VSYNC 有雜訊) 就不收
+    reg         calc;                   // 正在算
+    reg         mat_go, mat_clr, clr_p; // clr_p: 影像中斷了，等算完就清掉所有物體
+    wire        mat_busy, mat_done, shp_busy, shp_done, dst_busy, dst_done, dist_upd;
     always @(posedge clk) begin
-        res_dly <= {res_dly[1:0], mat_done};
-        cap     <= res_new && !calc_busy && !rst;
-        cap_go  <= cap || sig_lost;
-        cap_clr <= sig_lost;
-        if (cap) begin
-            c_valid <= r_valid; c_xmin <= r_xmin; c_xmax <= r_xmax; c_ymin <= r_ymin; c_ymax <= r_ymax; c_pay <= r_pay;
-            o_fw <= fw; o_fh <= fh;
+        mat_go <= 1'b0; mat_clr <= 1'b0;
+        if (rst) begin calc <= 1'b0; r_ack <= 1'b0; clr_p <= 1'b0; end
+        else begin
+            if (sig_lost) clr_p <= 1'b1;
+            if (calc) begin
+                if (dist_upd) calc <= 1'b0;
+            end else if (res_new) begin calc <= 1'b1; mat_go <= 1'b1; clr_p <= 1'b0; o_fw <= fw; o_fh <= fh; end
+            else if (clr_p) begin calc <= 1'b1; mat_go <= 1'b1; mat_clr <= 1'b1; clr_p <= 1'b0; end
+            if (mat_done || (res_new && calc)) r_ack <= res_s[1];                        // 讀完了 (或不收)，可以換下一張
         end
     end
-    genvar c;
-    generate
-        for (c = 0; c < NOBJ; c = c + 1) begin : g_pay
-            assign r_pay[c*96 +: 96] = {r_cnt[c*20 +: 20], r_hull[c*20 +: 20], r_oct[c*20 +: 20], r_dp[c*12 +: 12], r_dm[c*12 +: 12], r_asym[c*12 +: 12]};
-            assign {o_cnt[c*20 +: 20], o_hull[c*20 +: 20], o_oct[c*20 +: 20], o_dp[c*12 +: 12], o_dm[c*12 +: 12], o_asym[c*12 +: 12]} = o_pay[c*96 +: 96];
-        end
-    endgenerate
-    obj_match #(.NC(4), .NS(NS), .PW(96)) u_match (
-        .clk(clk), .rst(rst), .start(cap_go), .clear(cap_clr),
-        .i_valid(c_valid), .i_x0(c_xmin), .i_x1(c_xmax), .i_y0(c_ymin), .i_y1(c_ymax), .i_pay(c_pay),
-        .o_valid(o_valid), .o_x0(o_xmin), .o_x1(o_xmax), .o_y0(o_ymin), .o_y1(o_ymax), .o_pay(o_pay),
-        .same(o_same), .busy(mat_busy), .done(mat_done));
 
-    // 每色外框寬高 / 中心 / 形狀 (都打一級暫存器，切短時序路徑)
-    reg  [NOBJ*11-1:0] o_w, o_h, o_cx, o_cy;
-    wire [NOBJ*15-1:0] o_meas;          // 邊長 (像素 * 16)
-    wire [NOBJ*8-1:0]  o_shape;
-    wire [NOBJ*28-1:0] o_dbg;
-    wire [NOBJ-1:0]    o_fresh;         // 邊長不能和以前的平均
-    generate
-        for (c = 0; c < NOBJ; c = c + 1) begin : g_obj
-            wire [10:0] x0 = o_xmin[c*11 +: 11], x1 = o_xmax[c*11 +: 11];
-            wire [10:0] y0 = o_ymin[c*11 +: 11], y1 = o_ymax[c*11 +: 11];
-            wire [11:0] sx = {1'b0, x0} + {1'b0, x1};
-            wire [11:0] sy = {1'b0, y0} + {1'b0, y1};
-            always @(posedge clk) begin
-                o_w [c*11 +: 11] <= o_valid[c] ? (x1 - x0 + 11'd1) : 11'd0;
-                o_h [c*11 +: 11] <= o_valid[c] ? (y1 - y0 + 11'd1) : 11'd0;
-                o_cx[c*11 +: 11] <= o_valid[c] ? sx[11:1] : 11'd0;
-                o_cy[c*11 +: 11] <= o_valid[c] ? sy[11:1] : 11'd0;
-            end
-        end
-    endgenerate
+    wire [63:0]  o_valid;               // 物體表的哪些位置有物體
+    wire [3:0]   o_any;                 // 每種顏色有沒有物體
+    wire         o_same;
+    wire [10:0]  o_x0, o_x1, o_y0, o_y1, o_w, o_h, o_cx, o_cy;
+    wire [95:0]  o_pay;
+    wire [19:0]  o_cnt, o_hull, o_oct;
+    wire [11:0]  o_dp, o_dm, o_asym;
+    assign {o_cnt, o_hull, o_oct, o_dp, o_dm, o_asym} = o_pay;
+    // 物體表、形狀、距離都只有一個讀取端，輪到誰算就給誰用
+    wire [5:0]   shp_p, dst_p, w_p;
+    wire [5:0]   rd_p = shp_busy ? shp_p : dst_busy ? dst_p : w_p;
+    wire         w_busy, w_v;
+    wire [7:0]   w_a;                   // {顏色, 編號}
+    obj_match #(.PW(96)) u_match (
+        .clk(clk), .rst(rst), .start(mat_go), .clear(mat_clr), .i_n(r_n), .i_k(r_k), .i_q(r_q),
+        .valid(o_valid), .any(o_any), .rd_p(rd_p), .o_same(o_same), .o_x0(o_x0), .o_x1(o_x1), .o_y0(o_y0), .o_y1(o_y1),
+        .o_pay(o_pay), .o_w(o_w), .o_h(o_h), .o_cx(o_cx), .o_cy(o_cy), .busy(mat_busy), .done(mat_done),
+        .walk(dst_done), .w_busy(w_busy), .w_v(w_v), .w_a(w_a), .w_p(w_p), .w_done(dist_upd));
 
+    wire [14:0]  o_meas;                // 邊長 (像素 * 16)
+    wire [7:0]   o_shape;
+    wire [27:0]  o_dbg;
+    wire         o_fresh;               // 邊長不能和以前的平均
     (* ASYNC_REG = "TRUE" *) reg [1:0] flat_s;
     always @(posedge clk) flat_s <= {flat_s[0], sw[2]};   // SW2 往上: 平的紙片，不做側面補償
-    shape_multi #(.N(NOBJ), .F_PX(FOCAL_PX)) u_shape (
-        .clk(clk), .rst(rst), .start(shp_start), .comp(~flat_s[1]),
-        .valid(o_valid), .same(o_same), .w(o_w), .h(o_h), .cx(o_cx), .cy(o_cy),
+    shape_multi #(.F_PX(FOCAL_PX)) u_shape (
+        .clk(clk), .rst(rst), .start(mat_done), .comp(~flat_s[1]),
+        .valid(o_valid), .p(shp_p), .same(o_same), .w(o_w), .h(o_h), .cx(o_cx), .cy(o_cy),
         .cnt(o_hull), .dp(o_dp), .dm(o_dm), .oct(o_oct), .asym(o_asym),
-        .shape(o_shape), .size(o_meas), .dbg(o_dbg), .fresh(o_fresh), .busy(shp_busy), .done(res_go));
+        .rd_p(rd_p), .shape(o_shape), .size(o_meas), .dbg(o_dbg), .fresh(o_fresh), .busy(shp_busy), .done(shp_done));
 
-    // ------------------------------------------------------------------ 測距 (四色)
-    wire [NOBJ*20-1:0] dist_mm;
-    wire [NOBJ-1:0]    dist_valid;
-    wire               dist_upd;
+    // ------------------------------------------------------------------ 測距
+    wire [19:0]        dist_mm;
+    wire               dist_valid;
     wire [31:0]        k_fx;
     wire signed [20:0] e_ofs;           // 邊緣偏差 (像素 * 256)
 
-    distance_multi #(.N(NOBJ), .CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX),
+    distance_multi #(.CAL_DIST_MM(CAL_DIST_MM), .OBJ_WIDTH_MM(OBJ_WIDTH_MM), .FOCAL_PX(FOCAL_PX),
                      .EDGE_OFS_X100(EDGE_OFS_X100)) u_dist (
-        .clk(clk), .rst(rst), .new_res(res_go), .valid(o_valid),
+        .clk(clk), .rst(rst), .new_res(shp_done), .valid(o_valid), .p(dst_p),
         .meas_px(o_meas), .fresh(o_fresh), .calibrate(cmd_cal), .calibrate2(cmd_cal2),
-        .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dist_upd), .idle(dist_idle));
+        .rd_p(rd_p), .dist_mm(dist_mm), .dist_valid(dist_valid), .k_fx(k_fx), .ofs(e_ofs), .upd(dst_done), .busy(dst_busy));
 
     // ------------------------------------------------------------------ 量測統計: FPS / PCLK
     localparam integer ONE_MS = SYS_HZ / 1000;
@@ -392,27 +368,14 @@ module top #(
     end
 
     // ------------------------------------------------------------------ UART 報告
-    // 欄位編號與 tools/gen_tables.py 的樣板對應
-    //   物體 o 佔 7 欄 (起點 o*7): 距離 寬 高 中心X 中心Y 像素數 形狀字元
-    //   84 起為系統資訊
-    (* ASYNC_REG = "TRUE" *) reg [1:0] dbg_s;       // SW1 往上: 除錯，改印形狀特徵
+    // SW1 往上: 除錯模式，W=f% H=o% X=g% Y=a% (形狀特徵)，N=測距用的邊長 (像素)
+    (* ASYNC_REG = "TRUE" *) reg [1:0] dbg_s;
     always @(posedge clk) dbg_s <= {dbg_s[0], sw[1]};
-    localparam integer NF = NOBJ * 7 + 15;
-    wire [NOBJ*7*20-1:0] obj_fields;
-    generate
-        for (c = 0; c < NOBJ; c = c + 1) begin : g_fld
-            assign obj_fields[(c*7+0)*20 +: 20] = dist_valid[c] ? dist_mm[c*20 +: 20] : 20'd0;
-            // SW1 = 1 除錯模式: W=f% H=o% X=g% Y=a% (形狀特徵)，N=測距用的邊長 (像素)
-            wire [27:0] db = o_dbg[c*28 +: 28];
-            assign obj_fields[(c*7+1)*20 +: 20] = dbg_s[1] ? {13'd0, db[6:0]}   : {9'd0, o_w [c*11 +: 11]};
-            assign obj_fields[(c*7+2)*20 +: 20] = dbg_s[1] ? {13'd0, db[13:7]}  : {9'd0, o_h [c*11 +: 11]};
-            assign obj_fields[(c*7+3)*20 +: 20] = dbg_s[1] ? {13'd0, db[20:14]} : {9'd0, o_cx[c*11 +: 11]};
-            assign obj_fields[(c*7+4)*20 +: 20] = dbg_s[1] ? {13'd0, db[27:21]} : {9'd0, o_cy[c*11 +: 11]};
-            assign obj_fields[(c*7+5)*20 +: 20] = !o_valid[c] ? 20'd0 :
-                                                  dbg_s[1] ? {9'd0, o_meas[c*15+4 +: 11]} : o_cnt[c*20 +: 20];
-            assign obj_fields[(c*7+6)*20 +: 20] = {12'd0, o_shape[c*8 +: 8]};
-        end
-    endgenerate
+    wire [10:0] f_w  = dbg_s[1] ? {4'd0, o_dbg[6:0]}   : o_w;
+    wire [10:0] f_h  = dbg_s[1] ? {4'd0, o_dbg[13:7]}  : o_h;
+    wire [10:0] f_cx = dbg_s[1] ? {4'd0, o_dbg[20:14]} : o_cx;
+    wire [10:0] f_cy = dbg_s[1] ? {4'd0, o_dbg[27:21]} : o_cy;
+    wire [19:0] f_n  = dbg_s[1] ? {9'd0, o_meas[14:4]} : o_cnt;
 
     // 邊緣偏差印成 正負號 + 1/100 像素
     reg [19:0] ofs_abs, ofs_x100;
@@ -424,23 +387,24 @@ module top #(
     wire [7:0] temp;                        // 晶片溫度
     chip_temp #(.SYS_HZ(SYS_HZ)) u_temp (.clk(clk), .rst(rst), .temp(temp));
 
-    wire [NF*20-1:0] fields = {
-        {12'd0, temp},                      // 98
-        ofs_x100,                           // 97
-        {12'd0, e_ofs[20] ? "-" : "+"},      // 96
-        {12'd0, id_tries},                  // 95
-        {19'd0, map_sel},                   // 94
-        {19'd0, init_done},                 // 93
-        pclk_khz,                           // 92
-        fps,                                // 91
-        {9'd0, o_fh},                       // 90
-        {9'd0, o_fw},                       // 89
-        {12'd0, sccb_err},                  // 88
-        {4'd0, chip_id},                    // 87
-        {12'd0, margin},                    // 86
-        {12'd0, th},                        // 85
-        (k_fx[31:24] != 8'd0) ? 20'd999999 : k_fx[23:4],   // 84  K (mm*px)
-        obj_fields                          // 0..83
+    // 系統資訊，順序與 tools/gen_tables.py 的 SYS + n 對應
+    localparam integer NSYS = 15;
+    wire [NSYS*20-1:0] fields = {
+        {12'd0, temp},                      // 14
+        ofs_x100,                           // 13
+        {12'd0, e_ofs[20] ? "-" : "+"},      // 12
+        {12'd0, id_tries},                  // 11
+        {19'd0, map_sel},                   // 10
+        {19'd0, init_done},                 // 9
+        pclk_khz,                           // 8
+        fps,                                // 7
+        {9'd0, o_fh},                       // 6
+        {9'd0, o_fw},                       // 5
+        {12'd0, sccb_err},                  // 4
+        {4'd0, chip_id},                    // 3
+        {12'd0, margin},                    // 2
+        {12'd0, th},                        // 1
+        (k_fx[31:24] != 8'd0) ? 20'd999999 : k_fx[23:4]     // 0  K (mm*px)
     };
 
     wire       tx_valid, tx_busy;
@@ -454,8 +418,9 @@ module top #(
         .jc_i({jc[6], jc[5], jc[2], jc[1]}), .jd_i(jd),
         .done(wav_done), .rd_addr(img_addr[11:0]), .rd_data(wav_data));
 
-    report #(.NF(NF)) u_rep (
-        .clk(clk), .rst(rst), .fields(fields),
+    report #(.NSYS(NSYS)) u_rep (
+        .clk(clk), .rst(rst), .s_busy(w_busy), .s_start(dst_done), .s_v(w_v), .s_a(w_a), .s_shape(o_shape),
+        .s_dist(dist_valid ? dist_mm : 20'd0), .s_w(f_w), .s_h(f_h), .s_cx(f_cx), .s_cy(f_cy), .s_cnt(f_n), .sys(fields),
         .req_stat(req_stat), .req_info(sec_tick | cmd_info), .req_boot(req_boot), .req_img(snap_new), .req_wav(wav_done),
         .img_addr(img_addr), .img_data(img_data), .wav_data(wav_data),
         .tx_valid(tx_valid), .tx_data(tx_data), .tx_busy(tx_busy));
@@ -464,20 +429,23 @@ module top #(
                                      .busy(tx_busy), .txd(uart_txd));
 
     // ------------------------------------------------------------------ HDMI 輸出
-    localparam integer OVW = 195;
-    wire [NOBJ*OVW-1:0] ov_bus;
-    wire             ov_tgl, ov_ack;
-    // 從收到新影格到距離、BCD 都算完之前不更新標籤，避免新外框配到舊距離
+    wire        ov_we, ov_tgl, ov_ack;
+    wire [6:0]  ov_a, ov_n;
+    wire [45:0] ov_box;
+    wire [54:0] ov_lab;
+    wire [1:0]  ov_lv;
+    // 從收到新影格到距離、清單都更新完之前不更新標籤，避免新外框配到舊距離
     reg [9:0] ov_wait;
     always @(posedge clk)
-        if (rst || res_new || sig_lost || calc_busy) ov_wait <= 10'd1023;
+        if (rst || res_new || sig_lost || calc) ov_wait <= 10'd1023;
         else if (ov_wait != 10'd0) ov_wait <= ov_wait - 10'd1;
 
-    ovl_prep #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_ovl (
-        .clk(clk), .rst(rst), .hold(ov_wait != 10'd0), .valid(o_valid),
-        .xmin(o_xmin), .xmax(o_xmax), .ymin(o_ymin), .ymax(o_ymax),
-        .shape(o_shape), .dist_mm(dist_mm), .dist_valid(dist_valid),
-        .ov(ov_bus), .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
+    ovl_prep u_ovl (
+        .clk(clk), .rst(rst), .hold(ov_wait != 10'd0),
+        .s_start(dst_done), .s_v(w_v), .s_c(w_a[7:6]), .s_p(w_p), .s_same(o_same),
+        .s_x0(o_x0), .s_x1(o_x1), .s_y0(o_y0), .s_y1(o_y1), .s_shape(o_shape), .s_dist(dist_mm), .s_dv(dist_valid),
+        .ov_we(ov_we), .ov_a(ov_a), .ov_box(ov_box), .ov_lab(ov_lab), .ov_n(ov_n), .ov_lv(ov_lv),
+        .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
 
     (* ASYNC_REG = "TRUE" *) reg [1:0] hrst_s = 2'b11;
     reg [3:0] hrst_sh = 4'hF;
@@ -486,18 +454,15 @@ module top #(
         hrst_sh <= hrst_s[1] ? 4'hF : {hrst_sh[2:0], 1'b0};
     end
 
-    hdmi_out #(.OVW(OVW), .NOBJ(NOBJ), .NS(NS)) u_hdmi (
+    hdmi_out u_hdmi (
         .clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(hrst_sh[3]),
         .fb_x(fb_x), .fb_y(fb_y), .fb_rgb(fb_rgb), .fb_line(fb_line), .fb_lcol(fb_lcol), .rect(sw[3]),
-        .ov_in(ov_bus), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
+        .clk_sys(clk), .ov_we(ov_we), .ov_a(ov_a), .ov_box(ov_box), .ov_lab(ov_lab), .ov_n(ov_n), .ov_lv(ov_lv),
+        .ov_tgl(ov_tgl), .ov_ack(ov_ack),
         .swap(~sw[0]), .no_sig(no_sig), .jb(jb));   // 實測: JB1-4 是正端，SW0 = 0 即正確
 
     // ------------------------------------------------------------------ LED
-    generate
-        for (c = 0; c < 4; c = c + 1) begin : g_led
-            assign led[c] = |o_valid[c*NS +: NS];   // LED0..3 = 紅 / 綠 / 藍 / 黃
-        end
-    endgenerate
+    assign led = o_any;                          // LED0..3 = 紅 / 綠 / 藍 / 黃
 
     reg [3:0] pwm = 4'd0;
     always @(posedge clk) pwm <= pwm + 4'd1;

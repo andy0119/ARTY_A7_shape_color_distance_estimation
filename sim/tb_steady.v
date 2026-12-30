@@ -5,46 +5,43 @@
 //   2. 形狀判斷每張忽 S 忽 C -> 標籤和距離不跟著跳；真的換了形狀 -> 5 張內換過去
 //   3. 單張抓壞的影像不會讓距離跳一下；一直都那樣才接受
 //   4. 物體拿走、放上新的、瞬間移到別處 -> 其他物體的編號不變，新物體馬上顯示正確距離
-//   5. 隨機 400 張: 四種顏色的物體移動、出現、消失、順序打亂，逐一核對編號
+//   5. 隨機 400 張: 四種顏色各 8 個物體移動、出現、消失、順序打亂，逐一核對編號
+//   測試裡的位置 = 顏色*8 + 第幾個
 // ---------------------------------------------------------------------------
 module tb_steady;
-    localparam integer NO = 12;
+    localparam integer M = 8, NO = 4*M;
     reg clk = 0; always #5 clk = ~clk;
     reg rst = 1, start = 0, clr = 0;
     reg  [NO-1:0]    v = 0;
     reg  [NO*11-1:0] x0 = 0, x1 = 0, y0 = 0, y1 = 0;
     reg  [NO*96-1:0] pay = 0;
-    wire [NO-1:0]    ov, same, fresh;
-    wire [NO*11-1:0] ox0, ox1, oy0, oy1;
-    wire [NO*96-1:0] op;
-    wire             mdone, sdone, upd;
-    obj_match #(.NC(4), .NS(3), .PW(96)) u_m (.clk(clk), .rst(rst), .start(start), .clear(clr),
-        .i_valid(v), .i_x0(x0), .i_x1(x1), .i_y0(y0), .i_y1(y1), .i_pay(pay),
-        .o_valid(ov), .o_x0(ox0), .o_x1(ox1), .o_y0(oy0), .o_y1(oy1), .o_pay(op), .same(same), .busy(), .done(mdone));
+    // 這張影像的物體清單，和 blob_tracker 的結果表格式一樣
+    reg  [6:0]   i_n; wire [5:0] i_k; reg [141:0] lst [0:63];
+    wire [63:0]  valid; wire o_same, mdone, sdone, sbusy, upd, dbusy;
+    wire [10:0]  ow, oh, ocx, ocy; wire [95:0] op; wire [5:0] sp, dp_;
+    wire [5:0]   rd_p = sbusy ? sp : dp_;
+    obj_match u_m (.clk(clk), .rst(rst), .start(start), .clear(clr), .i_n(i_n), .i_k(i_k), .i_q(lst[i_k]),
+        .valid(valid), .any(), .rd_p(rd_p), .o_same(o_same), .o_x0(), .o_x1(), .o_y0(), .o_y1(), .o_pay(op), .o_w(ow), .o_h(oh), .o_cx(ocx), .o_cy(ocy),
+        .busy(), .done(mdone), .walk(1'b0), .w_busy(), .w_v(), .w_a(), .w_p(), .w_done());
+    wire [14:0]  osz; wire ofr;                 // 像素數的欄位拿來放物體代號
+    shape_multi u_s (.clk(clk), .rst(rst), .start(mdone), .comp(1'b0), .valid(valid), .p(sp), .same(o_same), .w(ow), .h(oh), .cx(ocx), .cy(ocy),
+        .cnt(op[75:56]), .oct(op[55:36]), .dp(op[35:24]), .dm(op[23:12]), .asym(op[11:0]),
+        .rd_p(rd_p), .shape(), .size(osz), .dbg(), .fresh(ofr), .busy(sbusy), .done(sdone));
+    distance_multi #(.CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (.clk(clk), .rst(rst), .new_res(sdone), .valid(valid), .p(dp_),
+        .meas_px(osz), .fresh(ofr), .calibrate(1'b0), .calibrate2(1'b0), .rd_p(rd_p), .dist_mm(), .dist_valid(), .k_fx(), .ofs(), .upd(upd), .busy(dbusy));
 
-    reg  [NO*11-1:0] w, h, cx, cy;
-    wire [NO*20-1:0] id, hull, oct;             // 像素數的欄位拿來放物體代號
-    wire [NO*12-1:0] dp, dm, asym;
-    genvar g;
-    generate for (g = 0; g < NO; g = g + 1) begin : g_o
-        assign {id[g*20 +: 20], hull[g*20 +: 20], oct[g*20 +: 20], dp[g*12 +: 12], dm[g*12 +: 12], asym[g*12 +: 12]} = op[g*96 +: 96];
-        always @(posedge clk) begin
-            w[g*11 +: 11] <= ox1[g*11 +: 11] - ox0[g*11 +: 11] + 11'd1; cx[g*11 +: 11] <= (ox0[g*11 +: 11] + ox1[g*11 +: 11]) >> 1;
-            h[g*11 +: 11] <= oy1[g*11 +: 11] - oy0[g*11 +: 11] + 11'd1; cy[g*11 +: 11] <= (oy0[g*11 +: 11] + oy1[g*11 +: 11]) >> 1;
+    // 算完之後從物體表取出來，排成 顏色*8 + 編號
+    reg  [NO-1:0]    ov, same, dv; reg [NO*20-1:0] id, dist; reg [NO*8-1:0] shp; reg [5:0] pl; integer oi, extra;
+    task collect; begin
+        extra = 0;
+        for (oi = 0; oi < 256; oi = oi + 1) if (oi % 64 >= M && u_m.idv[oi / 64][oi % 64]) extra = extra + 1;       // 不該用到更大的編號
+        for (oi = 0; oi < NO; oi = oi + 1) begin
+            pl = u_m.map[oi / M * 64 + oi % M]; ov[oi] = u_m.idv[oi / M][oi % M]; same[oi] = 0; dv[oi] = 0; shp[oi*8 +: 8] = "-"; id[oi*20 +: 20] = 0; dist[oi*20 +: 20] = 0;
+            if (ov[oi]) begin same[oi] = u_m.tab[pl][140]; id[oi*20 +: 20] = u_m.tab[pl][95:76]; shp[oi*8 +: 8] = u_s.tab[pl][50:43]; {dv[oi], dist[oi*20 +: 20]} = u_d.res[pl]; end
         end
-    end endgenerate
-    reg  [2:0] dly = 0;
-    always @(posedge clk) dly <= {dly[1:0], mdone};
-    wire [NO*8-1:0]  shp;
-    wire [NO*15-1:0] sz;
-    shape_multi #(.N(NO)) u_s (.clk(clk), .rst(rst), .start(dly[2]), .comp(1'b0), .valid(ov), .same(same), .w(w), .h(h), .cx(cx), .cy(cy),
-        .cnt(hull), .dp(dp), .dm(dm), .oct(oct), .asym(asym), .shape(shp), .size(sz), .dbg(), .fresh(fresh), .busy(), .done(sdone));
-    wire [NO*20-1:0] dist;
-    wire [NO-1:0]    dv;
-    distance_multi #(.N(NO), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (.clk(clk), .rst(rst), .new_res(sdone), .valid(ov),
-        .meas_px(sz), .fresh(fresh), .calibrate(1'b0), .calibrate2(1'b0), .dist_mm(dist), .dist_valid(dv), .k_fx(), .ofs(), .upd(upd), .idle());
+    end endtask
 
-    integer errors = 0, k, n, c, q, s, t, bad, sw;
+    integer errors = 0, k, n, c, q, s, t, bad, sw, over = 0; reg [1:0] c2;
     task ok(input [64*8-1:0] name, input cond);
         begin if (cond) $display("ok   %0s", name); else begin errors = errors + 1; $display("FAIL %0s", name); end end
     endtask
@@ -61,13 +58,17 @@ module tb_steady;
             pay[i*96 +: 96] = {tag[19:0], p_n, p_o, p_d, p_d, 12'd0};
         end
     endtask
-    task frame; begin @(negedge clk) start = 1; @(negedge clk) start = 0; while (!upd) @(negedge clk); repeat (3) @(negedge clk); end endtask
+    task frame; begin
+        i_n = 0; for (oi = 0; oi < NO; oi = oi + 1) if (v[oi]) begin c2 = oi / M; lst[i_n] = {c2, y1[oi*11 +: 11], y0[oi*11 +: 11], x1[oi*11 +: 11], x0[oi*11 +: 11], pay[oi*96 +: 96]}; i_n = i_n + 1; end
+        @(negedge clk) start = 1; @(negedge clk) start = 0; while (!upd) @(negedge clk); repeat (3) @(negedge clk); collect; if (extra != 0) over = over + 1;
+    end endtask
     function integer slot(input integer tag); integer m; begin slot = -1; for (m = 0; m < NO; m = m + 1) if (ov[m] && id[m*20 +: 20] == tag) slot = m; end endfunction
     function integer mm(input integer tag); begin mm = (slot(tag) < 0 || !dv[slot(tag)]) ? 0 : dist[slot(tag)*20 +: 20]; end endfunction
     function [7:0] sh(input integer tag); begin sh = (slot(tag) < 0) ? "-" : shp[slot(tag)*8 +: 8]; end endfunction
 
     // 隨機測試: 每個物體的顏色、位置、大小、在不在畫面裡
-    integer wx [0:11], wy [0:11], wa [0:11], pos [0:11], ord [0:2]; reg on [0:11], was [0:11];
+    integer wx [0:NO-1], wy [0:NO-1], wa [0:NO-1], pos [0:NO-1]; reg on [0:NO-1], was [0:NO-1];
+    task walk(inout integer a, input integer home); begin a = a + $unsigned($random) % 5 - 2; if (a > home + 12) a = home + 12; if (a < home - 12) a = home - 12; end endtask      // 只在原來的位置附近走動
     initial begin
         #100 rst = 0;
         $display("---- 三個並排的紅色物體，順序每張不同 ----");
@@ -76,7 +77,7 @@ module tb_steady;
             clean; k = n % 3; put(k, 150, 200, 46, 0, 1); put((k + 1 + n / 7 % 2) % 3, 300, 200, 40, 0, 2); put((k + 2 - n / 7 % 2) % 3, 450, 200, 34, 0, 3); frame;
             if (n == 0) begin pos[0] = slot(1); pos[1] = slot(2); pos[2] = slot(3); end
             if (slot(1) != pos[0] || slot(2) != pos[1] || slot(3) != pos[2]) bad = bad + 1;
-            if (n > 0 && (same !== 12'h007 || mm(1) != 300 || mm(2) != 345 || mm(3) != 405)) bad = bad + 1;
+            if (n > 0 && (same !== 32'h007 || mm(1) != 300 || mm(2) != 345 || mm(3) != 405)) bad = bad + 1;
         end
         ok("60 frames: numbers stay, distances do not mix", bad == 0);
 
@@ -131,40 +132,41 @@ module tb_steady;
         clean; put(0, 500, 400, 46, 0, 4); put(1, 300, 200, 40, 0, 2); put(2, 450, 200, 34, 0, 3); frame;
         ok("moved far away: starts again, no averaging", sh(4) == "S" && mm(4) == 300 && slot(2) == pos[1] && slot(3) == pos[2]);
         clr = 1; frame; ok("no camera signal: everything cleared", ov == 0 && dv == 0 && shp == {NO{8'h2D}});
-        clean; put(5, 200, 200, 46, 0, 9); frame; ok("comes back at once, colour kept", slot(9) == 3 && mm(9) == 300);
+        clean; put(M + 2, 200, 200, 46, 0, 9); frame; ok("comes back at once, colour kept", slot(9) == M && mm(9) == 300);
         clean; put(0, 150, 200, 46, 1, 7); frame;
         for (n = 1; n <= 12 && sh(7) != "S"; n = n + 1) begin clean; put(0, 150, 200, 46, 0, 7); frame; end
         ok("first picture was wrong: corrected after 3 more", n - 1 == 3 && mm(7) == 300);
 
         $display("---- 隨機 400 張 ----");
         clr = 1; frame; bad = 0; t = 0; clean;
-        for (k = 0; k < 12; k = k + 1) begin on[k] = 0; was[k] = 0; pos[k] = -1; wx[k] = 60 + 170 * (k % 4); wy[k] = 60 + 160 * (k / 4); wa[k] = 20 + $unsigned($random) % 40; end
+        for (k = 0; k < NO; k = k + 1) begin on[k] = 0; was[k] = 0; pos[k] = -1; wx[k] = 40 + 78 * (k % M); wy[k] = 60 + 110 * (k / M); wa[k] = 20 + $unsigned($random) % 30; end
         for (n = 0; n < 400; n = n + 1) begin
             clean;
-            for (c = 0; c < 4; c = c + 1) begin                       // 顏色 c 的物體代號 c*3 .. c*3+2
-                s = $unsigned($random) % 3; q = 1 + $unsigned($random) % 2;
-                for (k = 0; k < 3; k = k + 1) begin
-                    if ($unsigned($random) % 20 == 0) on[c*3+k] = !on[c*3+k];
-                    wx[c*3+k] = wx[c*3+k] + $unsigned($random) % 5 - 2; wy[c*3+k] = wy[c*3+k] + $unsigned($random) % 5 - 2;
-                    if (on[c*3+k]) put(c*3 + (s + k*q) % 3, wx[c*3+k], wy[c*3+k], wa[c*3+k], k == 1, 100 + c*3 + k);
+            for (c = 0; c < 4; c = c + 1) begin                       // 顏色 c 的物體代號 c*8 .. c*8+7
+                s = $unsigned($random) % M; q = 1 + 2 * ($unsigned($random) % 4);
+                for (k = 0; k < M; k = k + 1) begin
+                    if ($unsigned($random) % 20 == 0) on[c*M+k] = !on[c*M+k];
+                    walk(wx[c*M+k], 40 + 78 * k); walk(wy[c*M+k], 60 + 110 * c);
+                    if (on[c*M+k]) put(c*M + (s + k*q) % M, wx[c*M+k], wy[c*M+k], wa[c*M+k], k % 3 == 1, 100 + c*M + k);
                 end
             end
             frame;
-            for (k = 0; k < 12; k = k + 1) begin
+            for (k = 0; k < NO; k = k + 1) begin
                 s = slot(100 + k);
                 if (on[k] != (s >= 0)) bad = bad + 1;                                       // 在畫面裡的都要有，不在的都要沒有
                 if (on[k] && s >= 0) begin
                     t = t + 1;
-                    if (s / 3 != k / 3) bad = bad + 1;                                      // 顏色不能變
+                    if (s / M != k / M) bad = bad + 1;                                      // 顏色不能變
                     if (was[k] ? (s != pos[k] || !same[s]) : same[s]) bad = bad + 1;        // 編號不變；新來的要重新開始
-                    if (shp[s*8 +: 8] != ((k % 3 == 1) ? "C" : "S")) bad = bad + 1;
+                    if (shp[s*8 +: 8] != ((k % M % 3 == 1) ? "C" : "S")) bad = bad + 1;
                     pos[k] = s;
                 end
                 was[k] = on[k];
             end
         end
         $display("     %0d objects checked, %0d wrong", t, bad);
-        ok("numbers, colours, shapes all right", bad == 0 && t > 1000);
+        ok("numbers, colours, shapes all right", bad == 0 && t > 4000);
+        ok("lowest free number is used", over == 0);
         if (errors == 0) $display("PASS"); else $display("FAILED with %0d errors", errors);
         $finish;
     end

@@ -1,14 +1,15 @@
 `timescale 1ns/1ps
 // ---------------------------------------------------------------------------
 // tb_tracker : color_detect (color_mask + blob_tracker) 的特殊情況
-//   1. 上方 6 個小雜物 + 下方 1 個大方塊 -> 大方塊一定要留下
+//   1. 上方 6 個小雜物 + 下方 1 個大方塊 -> 7 個都要找到 (同一種顏色沒有數量限制)
 //   2. 兩條相距 40 像素、外框重疊的斜條   -> 兩個物體
 //   3. U 形 (兩臂最後相連)               -> 一個物體
 //   4. 貼著畫面右下角的方塊              -> 最後一列也要算到
 //   5. 四分之一的點沒認出來的方塊 (雜訊) -> 邊長不能縮小；背景雜點不能變成物體
 //   6. 12 個 46x46 的方塊，顏色有亮有暗、邊緣模糊，放在淺灰 / 深灰背景
 //                                        -> 不管什麼顏色，量到的大小都要一樣 (距離才會一樣)
-//   7. 色相: 四色要認得，橘 / 洋紅 / 青 / 紫 / 膚色不算任何顏色
+//   7. 超過 64 個物體: 留下最大的，別種顏色的方塊不會被擠掉
+//   8. 色相: 四色要認得，橘 / 洋紅 / 青 / 紫 / 膚色不算任何顏色
 //   另外每張都用最直接的方式重算一次 (九點相加再分類、數 49 點、和兩側比較)，
 //   和 color_mask 的輸出逐點比對，座標與順序也要正確
 // ---------------------------------------------------------------------------
@@ -17,12 +18,24 @@ module tb_tracker;
     reg rst = 1, v = 0, fs = 0;
     reg [10:0] x = 0, y = 0;
     reg [15:0] p = 0;
-    wire [11:0] rv; wire [131:0] x0, x1, y0, y1; wire [239:0] cnt, hull; wire tgl;
+    localparam integer NS = 60;                           // 每種顏色記幾個 (第 c*NS + 第幾個)
+    reg  [4*NS-1:0] rv; reg [4*NS*11-1:0] x0, x1, y0, y1; reg [4*NS*20-1:0] cnt, hull;
+    wire tgl; reg ack = 0; wire [6:0] rn; reg [5:0] ri = 0; wire [141:0] rq;
     color_detect dut (.clk(clk), .rst(rst), .pix_valid(v), .pix(p), .x(x), .y(y), .frame_sync(fs), .th(8'd96), .margin(8'd16),
-        .s1_valid(), .s1_pix(), .s1_x(), .s1_y(), .s1_match(), .s1_sync(), .res_valid(rv), .res_xmin(x0), .res_xmax(x1),
-        .res_ymin(y0), .res_ymax(y1), .res_cnt(cnt), .res_dp(), .res_dm(), .res_hull(hull), .res_oct(), .res_asym(), .res_tgl(tgl));
+        .s1_valid(), .s1_pix(), .s1_x(), .s1_y(), .s1_match(), .s1_sync(), .res_n(rn), .res_tgl(tgl), .res_ack(ack), .rd_i(ri), .rd_q(rq));
 
     localparam [15:0] RED = 16'hF800, GRAY = 16'h8410;
+    integer nc [0:3], rk, rj;
+    task collect;                                         // 讀出結果表，依顏色排好
+        begin
+            rv = 0; for (rk = 0; rk < 4; rk = rk + 1) nc[rk] = 0;
+            for (rk = 0; rk < rn; rk = rk + 1) begin
+                ri = rk; #1 rj = rq[141:140] * NS + nc[rq[141:140]]; nc[rq[141:140]] = nc[rq[141:140]] + 1; rv[rj] = 1;
+                {y1[rj*11 +: 11], y0[rj*11 +: 11], x1[rj*11 +: 11], x0[rj*11 +: 11], cnt[rj*20 +: 20], hull[rj*20 +: 20]} = rq[139:56];
+            end
+            ack = tgl;
+        end
+    endtask
     integer errors = 0, i, j, k, big;
     task chk(input [255:0] name, input integer got, input integer exp);
         if (got !== exp) begin errors = errors + 1; $display("FAIL %0s: got %0d, expected %0d", name, got, exp); end
@@ -134,6 +147,9 @@ module tb_tracker;
             1: hitp = (b >= 20 && b < 40 && a >= 20 && a < 500 && (a - 20) % 80 < 20) || (b >= 100 && b < 160 && a >= 300 && a < 360);
             2: hitp = b >= 20 && b < 120 && ((a >= 100 + b && a < 120 + b) || (a >= 160 + b && a < 180 + b));
             3: hitp = b >= 20 && b < 100 && a >= 100 && a < 200 && (a < 120 || a >= 180 || b >= 80);
+            // 96 個紅色小方塊 (高 15，寬 15~19)，下面一個大的
+            6: hitp = (b >= 10 && b < 106 && a >= 8 && a < 632 && (b - 10) % 24 < 15 && (a - 8) % 26 < 15 + ((b - 10) / 24 * 24 + (a - 8) / 26) % 5) ||
+                      (b >= 112 && b < 152 && a >= 20 && a < 60);
             5: hitp = (a >= 100 && a < 146 && b >= 40 && b < 86) ? ({$random} % 4 != 0) : ({$random} % 33 == 0);
             default: hitp = b >= 440 && a >= 600;
         endcase
@@ -164,11 +180,13 @@ module tb_tracker;
         end
     endfunction
 
+    function [15:0] three(input integer n); three = (n == 0) ? {5'd3, 6'd13, 5'd5} : (n == 1) ? {5'd4, 6'd12, 5'd8} : {5'd24, 6'd36, 5'd3}; endfunction     // 綠、藍、黃
     reg t0;
     task frame(input integer s, input integer yb, input integer ye);
         begin
             for (i = 0; i < 307200; i = i + 1) begin
-                img[i] = (i / 640 < yb || i / 640 >= ye) ? 16'd0 : (s >= 100) ? soft(s, i % 640, i / 640) : hitp(s, i % 640, i / 640) ? RED : GRAY;
+                img[i] = (i / 640 < yb || i / 640 >= ye) ? 16'd0 : (s >= 100) ? soft(s, i % 640, i / 640) :
+                         (s == 6 && i / 640 >= 120 && i / 640 < 136 && i % 640 >= 100 && i % 640 < 460 && (i % 640 - 100) % 40 < 16) ? three((i % 640 - 100) / 120) : hitp(s, i % 640, i / 640) ? RED : GRAY;
                 mm[i] = 4'd0; ff[i] = 4'd0;
             end
             n_yb = yb; n_ye = ye; last = yb*640; slast = last; n_px = 0; n_bad = 0; s_bad = 0; n_sync = 0;
@@ -180,7 +198,7 @@ module tb_tracker;
             end
             t0 = tgl; fs = 1; @(negedge clk) fs = 0;
             repeat (4300) @(negedge clk);                     // 補 6 列 + 結算
-            chk("result toggled once", tgl !== t0, 1);
+            chk("result toggled once", tgl !== t0, 1); collect;
             chk("smoothed mask wrong points", s_bad, 0);
             chk("refined mask wrong points", n_bad, 0);
             chk("all points before frame end", n_sync, (ye - yb)*640);
@@ -197,11 +215,11 @@ module tb_tracker;
         end
     endtask
 
-    integer o, wmin, wmax, amin, amax, nobj;
+    integer o, wmin, wmax, amin, amax, nobj, t6 [0:5];
     task sizes(input [127:0] name);                           // 12 個方塊的寬、高、面積
         begin
             wmin = 999; wmax = 0; amin = 99999; amax = 0; nobj = 0;
-            for (o = 0; o < 12; o = o + 1) if (rv[o]) begin
+            for (o = 0; o < 4*NS; o = o + 1) if (rv[o]) begin
                 nobj = nobj + 1;
                 for (k = 0; k < 2; k = k + 1) begin
                     n = k ? x1[o*11 +: 11] - x0[o*11 +: 11] + 1 : y1[o*11 +: 11] - y0[o*11 +: 11] + 1;
@@ -220,16 +238,21 @@ module tb_tracker;
     initial begin
         #100 rst = 0;
         frame(1, 0, 180); big = 0;
-        for (k = 0; k < 3; k = k + 1) if (rv[k] && x0[k*11 +: 11] == 300 && y0[k*11 +: 11] == 100 && cnt[k*20 +: 20] == 3600) big = big + 1;
-        chk("big block kept", big, 1); chk("objects", rv[2:0], 7);
-        frame(2, 0, 140); chk("two bars", rv[2:0], 3); rng("bar pixels (true 2000)", cnt[19:0], 1990, 2010);
-        frame(3, 0, 120); chk("U shape", rv[2:0], 1); chk("U xmin", x0[10:0], 100); chk("U xmax", x1[10:0], 199);
+        for (k = 0; k < NS; k = k + 1) if (rv[k] && x0[k*11 +: 11] == 300 && y0[k*11 +: 11] == 100 && cnt[k*20 +: 20] == 3600) big = big + 1;
+        chk("big block found", big, 1); chk("objects", rn, 7); chk("all red", rv[NS-1:0], 7'h7F);
+        frame(2, 0, 140); chk("two bars", rv[NS-1:0], 3); rng("bar pixels (true 2000)", cnt[19:0], 1990, 2010);
+        frame(3, 0, 120); chk("U shape", rv[NS-1:0], 1); chk("U xmin", x0[10:0], 100); chk("U xmax", x1[10:0], 199);
         rng("U pixels (true 4400)", cnt[19:0], 4400, 4410);   // 內凹的角會補幾點
-        frame(4, 430, 480); chk("corner", rv[2:0], 1); chk("corner ymax", y1[10:0], 479); chk("corner pixels", cnt[19:0], 1600);
+        frame(4, 430, 480); chk("corner", rv[NS-1:0], 1); chk("corner ymax", y1[10:0], 479); chk("corner pixels", cnt[19:0], 1600);
         chk("corner hull", hull[19:0], 1600);
-        frame(5, 0, 130); chk("noisy block only", rv[2:0], 1);
+        frame(5, 0, 130); chk("noisy block only", rn, 1);
         rng("noisy width", x1[10:0] - x0[10:0] + 1, 45, 48); rng("noisy height", y1[10:0] - y0[10:0] + 1, 45, 48);
         rng("noisy area (true 2116)", hull[19:0], 2010, 2222);
+        // 紅色 97 個 + 綠、藍、黃各 3 個: 表只有 64 格，綠、藍、黃都要在，紅色留下最大的 55 個
+        frame(6, 0, 156); chk("table full", rn, 64); chk("green kept", nc[1], 3); chk("blue kept", nc[2], 3); chk("yellow kept", nc[3], 3);
+        for (k = 0; k < 6; k = k + 1) t6[k] = 0;
+        for (k = 0; k < NS; k = k + 1) if (rv[k]) begin n = x1[k*11 +: 11] - x0[k*11 +: 11] + 1; if (n >= 15 && n < 20) t6[n - 15] = t6[n - 15] + 1; else if (n == 40) t6[5] = t6[5] + 1; end
+        chk("big red kept", t6[5], 1); chk("19 wide (all 19)", t6[4], 19); chk("18 wide (all 19)", t6[3], 19); chk("17 wide (16 of 19)", t6[2], 16); chk("16 wide", t6[1], 0); chk("15 wide", t6[0], 0);
         frame(196, 0, 132); sizes("light background");
         frame(150, 0, 132); sizes("mid background");
         // 實拍方塊的顏色 (docs/images/hdmi_result.jpg)

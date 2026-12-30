@@ -19,6 +19,14 @@ module tb_top;
         .uart_txd(txd), .uart_rxd(rxd), .jc(jc), .jd({d[0], d[2], d[4], d[6], d[1], d[3], d[5], d[7]}), .jb(jb));
 
     integer errors = 0, i, j, k;
+    // 某種顏色的第 id 個物體 (從 0 算): 在物體表的哪個位置、有沒有、形狀、距離
+    function [5:0]  pl(input integer c, input integer id); pl = dut.u_match.map[c * 64 + id]; endfunction
+    function        has(input integer c, input integer id); has = dut.u_match.idv[c][id]; endfunction
+    function [7:0]  shp(input integer c, input integer id); shp = has(c, id) ? dut.u_shape.tab[pl(c, id)][50:43] : "-"; endfunction
+    function        dv(input integer c, input integer id); dv = has(c, id) && dut.u_dist.res[pl(c, id)][20]; endfunction
+    function [19:0] mm(input integer c, input integer id); mm = dut.u_dist.res[pl(c, id)][19:0]; endfunction
+    localparam R = 0, G = 1, B = 2, Y = 3;
+    real t0;
     task chk(input [255:0] name, input integer got, input integer lo, input integer hi);
         if (^got === 1'bx || got < lo || got > hi) begin errors = errors + 1; $display("FAIL %0s: got %0d, expected %0d..%0d", name, got, lo, hi); end
         else $display("ok   %0s = %0d", name, got);
@@ -42,28 +50,31 @@ module tb_top;
         end
     endtask
     // UART (電腦端 921600)
-    localparam real B = 1085.07;
+    localparam real BT = 1085.07;
     reg [7:0] r; reg [8*9-1:0] last = 0, ofs = 0;
     always begin
-        @(negedge txd); #(B*1.5);
-        for (k = 0; k < 8; k = k + 1) begin r[k] = txd; #(B); end
+        @(negedge txd); #(BT*1.5);
+        for (k = 0; k < 8; k = k + 1) begin r[k] = txd; #(BT); end
         if (r == 8'h0D && last[71:40] == "OFS=") ofs = last;
         last = {last[63:0], r};
     end
     integer b;
     task send(input [7:0] c);
-        begin rxd = 0; #(B); for (b = 0; b < 8; b = b + 1) begin rxd = c[b]; #(B); end rxd = 1; #(2*B); end
+        begin rxd = 0; #(BT); for (b = 0; b < 8; b = b + 1) begin rxd = c[b]; #(BT); end rxd = 1; #(2*BT); end
     endtask
 
     initial begin
         force dut.init_done = 1'b1; force dut.chip_id = 16'h5640; force dut.sccb_err = 8'd0;
+        // 螢幕時脈: 640x480@60 的標準是 25.175 或 25.2 MHz，容許 0.5%；序列時脈剛好是 5 倍
+        #1000 @(posedge dut.clk_pix) t0 = $realtime; repeat (200) @(posedge dut.clk_pix); chk("screen clock (kHz)", 200.0e6 / ($realtime - t0), 25049, 25326);
+        @(posedge dut.clk_ser) t0 = $realtime; repeat (1000) @(posedge dut.clk_ser); chk("5 x screen clock (kHz)", 1000.0e6 / ($realtime - t0), 5*25049, 5*25326);
         #2000;
         frame; frame;                                   // 第 2 個 vsync 結算第 1 張
-        chk("red valid", dut.o_valid[2:0], 1, 1);        chk("red shape R", dut.o_shape[7:0], "R", "R");
-        chk("red dist (40 px)", dut.dist_mm[19:0], 335, 360);
-        chk("green / yellow none", {dut.o_valid[11:9], dut.o_valid[5:3]}, 0, 0);
-        chk("blue valid", dut.o_valid[8:6], 1, 1);       chk("blue shape S", dut.o_shape[6*8 +: 8], "S", "S");
-        chk("blue dist (46 px)", dut.dist_mm[6*20 +: 20], 297, 303);
+        chk("red: one", dut.u_match.idv[R][31:0], 1, 1); chk("red shape R", shp(R, 0), "R", "R");
+        chk("red dist (40 px)", mm(R, 0), 335, 360);
+        chk("green / yellow none", {dut.o_any[Y], dut.o_any[G]}, 0, 0);
+        chk("blue: one", dut.u_match.idv[B][31:0], 1, 1); chk("blue shape S", shp(B, 0), "S", "S");
+        chk("blue dist (46 px)", mm(B, 0), 297, 303);
         chk("frame width", dut.o_fw, 640, 640);
         chk("led", led, 4'b0101, 4'b0101);
         // 輪廓線存在 (x+5, y+5) 的位址: 藍色方塊上緣 y = 40，線在 37、38；橘色方塊上緣 y = 30，不該有線
@@ -87,17 +98,17 @@ module tb_top;
         // 相機停掉超過 1 秒 (直接把計數器撥到快滿)
         pon = 0; @(negedge clk) force dut.sig_cnt = 28'd99_999_999; repeat (3) @(negedge clk); release dut.sig_cnt;
         repeat (12000) @(posedge clk);
-        chk("lost: objects cleared", dut.o_valid, 0, 0); chk("lost: distance cleared", dut.dist_valid, 0, 0);
-        chk("lost: shape", dut.o_shape[7:0], "-", "-");
+        chk("lost: objects cleared", |dut.o_valid, 0, 0); chk("lost: nothing to label", dut.u_ovl.cnt, 0, 0);
+        chk("lost: nothing to print", dut.u_rep.cnt, 0, 0); chk("lost: leds off", led, 0, 0);
         i = 0; j = 0; repeat (32) @(posedge clk) begin i = i + lr; j = j + lg; end
         chk("lost: red led", i, 1, 32); chk("lost: green led off", j, 0, 0);
-        pon = 1; frame; frame; chk("recovered", dut.o_valid[0], 1, 1); chk("recovered: signal ok", dut.no_sig, 0, 0);
+        pon = 1; frame; frame; chk("recovered", has(R, 0), 1, 1); chk("recovered: signal ok", dut.no_sig, 0, 0);
         // 換張訊號有雜訊: 上一張還在計算時 VSYNC 又來一次 (中間沒有影像)，算到一半的結果不能被清掉
         @(negedge pclk) vs = 1; repeat (400) @(negedge pclk); vs = 0;
         wait (dut.shp_busy); @(negedge pclk) vs = 1; repeat (20) @(negedge pclk); vs = 0;
         wait (dut.dist_upd); repeat (2000) @(negedge pclk);
-        chk("VSYNC twice: red kept", dut.o_valid[0] && dut.dist_valid[0], 1, 1); chk("VSYNC twice: red dist", dut.dist_mm[19:0], 350, 376);          // 前面校正過: 13800 / (40 - 2) = 363
-        chk("VSYNC twice: blue kept", dut.o_valid[6] && dut.dist_valid[6], 1, 1); chk("VSYNC twice: blue dist", dut.dist_mm[6*20 +: 20], 311, 317);  // 13800 / (46 - 2) = 314
+        chk("VSYNC twice: red kept", dv(R, 0), 1, 1); chk("VSYNC twice: red dist", mm(R, 0), 350, 376);          // 前面校正過: 13800 / (40 - 2) = 363
+        chk("VSYNC twice: blue kept", dv(B, 0), 1, 1); chk("VSYNC twice: blue dist", mm(B, 0), 311, 317);  // 13800 / (46 - 2) = 314
         if (errors == 0) $display("PASS"); else $display("FAILED with %0d errors", errors);
         $finish;
     end

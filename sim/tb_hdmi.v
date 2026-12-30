@@ -54,26 +54,25 @@ module tb_hdmi;
 
     // ---- 疊圖: 紅色物體，外框 (100,120)-(259,279)，距離 346 mm，形狀 S
     //            藍色物體，外框 (400,360)-(479,439) (掃到這裡時 rect = 1)
-    localparam integer OVW = 195;
-    localparam integer NO = 12;
-    reg  [NO-1:0]    valid = 12'b1000001;
-    reg  [NO*11-1:0] xmin = {55'd0, 11'd400, 55'd0, 11'd100}, xmax = {55'd0, 11'd479, 55'd0, 11'd259};
-    reg  [NO*11-1:0] ymin = {55'd0, 11'd360, 55'd0, 11'd120}, ymax = {55'd0, 11'd439, 55'd0, 11'd279};
-    reg  [NO*8-1:0]  shape = {{11{"-"}}, "S"};
-    reg  [NO*20-1:0] dist  = {220'd0, 20'd346};
-    reg  [NO-1:0]    dvalid = 12'b1;
-    wire [NO*OVW-1:0] ov;
-    wire ov_tgl, ov_ack;
-    ovl_prep #(.OVW(OVW)) u_prep (.clk(clk), .rst(rst), .hold(1'b0), .valid(valid), .xmin(xmin), .xmax(xmax),
-        .ymin(ymin), .ymax(ymax), .shape(shape), .dist_mm(dist), .dist_valid(dvalid),
-        .ov(ov), .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
+    reg         s_start = 0, s_v = 0; reg [5:0] s_p = 0;
+    wire        second = (s_p == 6'd1);                     // 第 0 個紅色、第 1 個藍色
+    wire        ov_we, ov_tgl, ov_ack; wire [6:0] ov_a, ov_n; wire [45:0] ov_box; wire [54:0] ov_lab; wire [1:0] ov_lv;
+    ovl_prep u_prep (.clk(clk), .rst(rst), .hold(1'b0), .s_start(s_start), .s_v(s_v), .s_c(second ? 2'd2 : 2'd0), .s_p(s_p), .s_same(1'b0),
+        .s_x0(second ? 11'd400 : 11'd100), .s_x1(second ? 11'd479 : 11'd259), .s_y0(second ? 11'd360 : 11'd120), .s_y1(second ? 11'd439 : 11'd279),
+        .s_shape(second ? "-" : "S"), .s_dist(second ? 20'd0 : 20'd346), .s_dv(!second),
+        .ov_we(ov_we), .ov_a(ov_a), .ov_box(ov_box), .ov_lab(ov_lab), .ov_n(ov_n), .ov_lv(ov_lv), .ov_tgl(ov_tgl), .ack_tgl(ov_ack));
+    initial begin
+        wait (!rst); repeat (4) @(negedge clk);
+        s_start = 1; @(negedge clk) s_start = 0;
+        s_v = 1; @(negedge clk) s_v = 0; s_p = 1; @(negedge clk) s_v = 1; @(negedge clk) s_v = 0;
+    end
 
     wire [7:0] jb;
     reg swap = 0;
     reg rect = 0;                       // 掃到第 330 列以後改成長方形外框
-    hdmi_out #(.OVW(OVW)) dut (.clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(rst_pix),
+    hdmi_out dut (.clk_pix(clk_pix), .clk_ser(clk_ser), .rst_pix(rst_pix),
         .fb_x(fb_x), .fb_y(fb_y), .fb_rgb(fb_rgb), .fb_line(fb_line), .fb_lcol(fb_lcol),
-        .rect(rect), .ov_in(ov), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
+        .rect(rect), .clk_sys(clk), .ov_we(ov_we), .ov_a(ov_a), .ov_box(ov_box), .ov_lab(ov_lab), .ov_n(ov_n), .ov_lv(ov_lv), .ov_tgl(ov_tgl), .ov_ack(ov_ack),
         .swap(swap), .no_sig(1'b0), .jb(jb));
 
     // ---- 收序列資料 (P 端: D0=jb[6], D1=jb[5], D2=jb[4], CLK=jb[7])

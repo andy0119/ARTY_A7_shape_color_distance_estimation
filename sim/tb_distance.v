@@ -19,10 +19,12 @@ module tb_distance;
         .oct({9'd0, w} * w), .asym(12'd0), .cx(11'd320), .cy(11'd240), .comp(1'b0),
         .shape(shape), .size(size), .dbg());
 
-    wire [39:0] dist; wire [1:0] dv; wire upd; wire [31:0] k_fx; wire signed [20:0] ofs;
-    distance_multi #(.N(2), .CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (
-        .clk(clk), .rst(rst), .new_res(new_res), .valid(2'b11), .meas_px({size, size}), .fresh(2'b00),
-        .calibrate(cal), .calibrate2(cal2), .dist_mm(dist), .dist_valid(dv), .k_fx(k_fx), .ofs(ofs), .upd(upd), .idle());
+    // 物體表的第 5 和第 63 個位置都放這個方塊，兩個要一樣
+    reg first = 1;                       // 重置後第一次: 新物體，不和以前的平均
+    reg [5:0] rd_p = 5; wire [19:0] dist; wire dv, upd; wire [31:0] k_fx; wire signed [20:0] ofs;
+    distance_multi #(.CAL_DIST_MM(300), .OBJ_WIDTH_MM(20), .FOCAL_PX(690)) u_d (
+        .clk(clk), .rst(rst), .new_res(new_res), .valid(64'h8000_0000_0000_0020), .p(), .meas_px(size), .fresh(first),
+        .calibrate(cal), .calibrate2(cal2), .rd_p(rd_p), .dist_mm(dist), .dist_valid(dv), .k_fx(k_fx), .ofs(ofs), .upd(upd), .busy());
 
     integer errors = 0, e, z, i, before;
     real    a;
@@ -37,7 +39,7 @@ module tb_distance;
             repeat (60) begin
                 @(posedge clk) new_res <= 1;
                 @(posedge clk) new_res <= 0;
-                wait (upd); @(posedge clk);
+                wait (upd); repeat (2) @(posedge clk); first = 0;
             end
         end
     endtask
@@ -55,15 +57,15 @@ module tb_distance;
         place(600, 0); pulse(1);
         if (k_fx !== 13800*16 || ofs !== 0) begin errors = errors + 1; $display("FAIL cal2 without cal1 accepted"); end
         for (e = -2; e <= 2; e = e + 1) begin
-            rst = 1; repeat (4) @(posedge clk); rst = 0;
+            rst = 1; first = 1; repeat (4) @(posedge clk); rst = 0;
             place(300, e); pulse(0);
-            place(600, e); before = dist[19:0]; pulse(1); place(600, e);
-            $display("---- e = %0d px: OFS = %0d/256 px, K = %0d, 600 mm: %0d -> %0d mm", e, ofs, k_fx >> 4, before, dist[19:0]);
+            place(600, e); before = dist; pulse(1); place(600, e);
+            $display("---- e = %0d px: OFS = %0d/256 px, K = %0d, 600 mm: %0d -> %0d mm", e, ofs, k_fx >> 4, before, dist);
             for (z = 150; z <= 700; z = z + 50) begin
                 place(z, e);
-                if (shape !== "S" || dist[39:20] !== dist[19:0] || $signed(dist[19:0]) * 100 > z * 101 || $signed(dist[19:0]) * 100 < z * 99) begin
-                    errors = errors + 1; $display("FAIL z = %0d: got %0d mm (%c)", z, dist[19:0], shape);
-                end else $display("ok   z = %0d -> %0d mm", z, dist[19:0]);
+                if (shape !== "S" || !dv || u_d.res[63] !== {1'b1, dist} || $signed(dist) * 100 > z * 101 || $signed(dist) * 100 < z * 99) begin
+                    errors = errors + 1; $display("FAIL z = %0d: got %0d mm (%c)", z, dist, shape);
+                end else $display("ok   z = %0d -> %0d mm", z, dist);
             end
         end
         // 第二點放錯 (其實還在 300 mm): 不採用

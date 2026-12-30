@@ -5,9 +5,10 @@
 //   CLKOUT0 = 600 / 25 = 24 MHz  (OV5640 XCLK, 允許 6~27 MHz)
 //   CLKOUT1 = 600 / 6  = 100 MHz (系統)
 // 另一顆 PLL 給 HDMI:
-//   VCO = 100 MHz * 10 = 1000 MHz
-//   CLKOUT0 = 1000 / 40 = 25 MHz  (640x480@60 像素時脈，標準 25.175，螢幕都可接受)
-//   CLKOUT1 = 1000 / 8  = 125 MHz (TMDS 序列，DDR -> 250 Mbps)
+//   VCO = 100 MHz / 5 * 63 = 1260 MHz
+//   CLKOUT0 = 1260 / 50 = 25.2 MHz (640x480@60 的標準像素時脈: 水平 31.5 kHz、垂直 60 Hz)
+//   CLKOUT1 = 1260 / 10 = 126 MHz  (TMDS 序列，DDR -> 252 Mbps)
+//   不要用 25 MHz: 那是 HDMI 規格的最低值，比標準慢 0.8%，有些螢幕會顯示「超出顯示範圍」
 // ---------------------------------------------------------------------------
 module clk_gen (
     input  wire clk100,
@@ -49,10 +50,10 @@ module clk_gen (
     PLLE2_BASE #(
         .BANDWIDTH      ("OPTIMIZED"),
         .CLKIN1_PERIOD  (10.0),
-        .DIVCLK_DIVIDE  (1),
-        .CLKFBOUT_MULT  (10),
-        .CLKOUT0_DIVIDE (40),
-        .CLKOUT1_DIVIDE (8),
+        .DIVCLK_DIVIDE  (5),
+        .CLKFBOUT_MULT  (63),
+        .CLKOUT0_DIVIDE (50),
+        .CLKOUT1_DIVIDE (10),
         .STARTUP_WAIT   ("FALSE")
     ) u_pll (
         .CLKIN1  (clk100),

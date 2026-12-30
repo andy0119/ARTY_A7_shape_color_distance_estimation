@@ -43,8 +43,8 @@ module tb_camera;
     endtask
     reg [31:0] to;
     task wait_init(input integer us); begin to = 0; while (!dut.init_done && to < us) begin #1000; to = to + 1; end chk("  init done", dut.init_done, 1, 1); end endtask
-    task wait_obj(input integer us); begin to = 0; while (!(dut.o_valid[0] === 1'b1) && to < us) begin #1000; to = to + 1; end
-        chk("  red block seen", dut.o_valid[0], 1, 1); repeat (3000) @(posedge clk); chk("  shape is S", dut.o_shape[7:0], "S", "S"); end endtask
+    task wait_obj(input integer us); begin to = 0; while (!(dut.o_any[0] === 1'b1) && to < us) begin #1000; to = to + 1; end
+        chk("  red block seen", dut.o_any[0], 1, 1); repeat (3000) @(posedge clk); chk("  shape is S", dut.u_shape.tab[dut.u_match.map[0]][50:43], "S", "S"); end endtask
     // 相機收到的暫存器和表格比對 (不含延遲項)；w0 = 從第幾筆寫入開始
     task table_ok; begin
         bad = 0; k = w0;
@@ -79,7 +79,7 @@ module tb_camera;
             $display("---- camera loses power for a moment while running");
             on_reset(1); wait_init(6000); wait_obj(12000); power = 0; #500000; power = 1; #100000; w0 = cam.n_wr; to = 0;
             while (!dut.no_sig && to < 12000) begin #1000; to = to + 1; end
-            chk("  no signal detected", dut.no_sig, 1, 1); chk("  objects cleared", dut.o_valid, 0, 0); k = 0;
+            chk("  no signal detected", dut.no_sig, 1, 1); chk("  objects cleared", |dut.o_valid, 0, 0); k = 0;
             while (dut.init_done && k < 8) begin @(negedge clk) dut.ms_in_s = 10'd998; #25000 k = k + 1; end     // 快轉秒數
             $display("     re-init started after %0d second ticks", k); chk("  re-init started by itself", dut.init_done, 0, 0);
             wait_init(8000); table_ok; wait_obj(12000); chk("  signal back", dut.no_sig, 0, 0);
